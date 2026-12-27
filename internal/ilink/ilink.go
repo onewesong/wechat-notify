@@ -163,8 +163,21 @@ func headers(token string) http.Header {
 	return h
 }
 
-func str(m map[string]any, k string) string  { v, _ := m[k].(string); return v }
-func num(m map[string]any, k string) float64 { v, _ := m[k].(float64); return v }
+func str(m map[string]any, k string) string { v, _ := m[k].(string); return v }
+func num(m map[string]any, k string) float64 {
+	switch v := m[k].(type) {
+	case float64:
+		return v
+	case int:
+		return float64(v)
+	case int64:
+		return float64(v)
+	case json.Number:
+		f, _ := v.Float64()
+		return f
+	}
+	return 0
+}
 
 func (c *Client) apiRequest(method, base, endpoint string, body any, timeout time.Duration) (map[string]any, error) {
 	var rdr io.Reader
@@ -473,14 +486,31 @@ func (c *Client) Send(text string) (int, string) {
 	if err != nil {
 		return ErrUpstream, "上游请求失败: " + err.Error()
 	}
-	if num(resp, "errcode") == -14 || str(resp, "errmsg") == "session timeout" {
-		c.markStale("sendmessage: session timeout")
+	code, msg, stale := sendResult(resp)
+	if stale {
+		c.markStale("sendmessage: " + msg)
 		return ErrStale, "会话超时，已重新发起扫码登录"
 	}
-	if ec := num(resp, "errcode"); ec != 0 {
-		return ErrUpstream, fmt.Sprintf("微信返回 errcode=%v errmsg=%s", ec, str(resp, "errmsg"))
+	return code, msg
+}
+
+// sendResult inspects both the top-level ret and errcode fields. iLink has
+// been observed returning HTTP 200 with {"ret":-2,"errmsg":"prepare failed"}
+// on sendmessage without an errcode; treating that as success hid real
+// delivery failures (message was never shown in WeChat).
+func sendResult(resp map[string]any) (int, string, bool) {
+	ret, ec := num(resp, "ret"), num(resp, "errcode")
+	errmsg := str(resp, "errmsg")
+	if ret == -14 || ec == -14 || errmsg == "session timeout" {
+		return ErrStale, "session timeout", true
 	}
-	return 0, "ok"
+	if ret != 0 {
+		return ErrUpstream, fmt.Sprintf("微信返回 ret=%v errmsg=%s（请在微信给机器人发一条消息刷新会话，或在后台重新扫码）", ret, errmsg), false
+	}
+	if ec != 0 {
+		return ErrUpstream, fmt.Sprintf("微信返回 errcode=%v errmsg=%s", ec, errmsg), false
+	}
+	return 0, "ok", false
 }
 
 // Status returns a sanitized snapshot of the current session.
