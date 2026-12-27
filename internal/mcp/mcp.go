@@ -40,22 +40,39 @@ var tool = map[string]any{
 	"title": "发送微信通知",
 	"description": "Send one notification to WeChat using the WeCom-compatible webhook. " +
 		"The authenticated API key determines the message prefix, rate limit and whether the delivery is recorded. " +
-		"Only text and markdown are supported; markdown is delivered as raw Markdown for WeChat's native rich-text rendering (opt-in plain-text flattening is available in settings).",
+		"text/markdown use content (markdown is delivered as raw Markdown for WeChat's native rich-text rendering); " +
+		"image/file/video use media_url or media_base64 (max 20 MiB).",
 	"inputSchema": map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"content": map[string]any{
 				"type":        "string",
-				"description": "Notification content to send.",
+				"description": "Notification content for text/markdown.",
 			},
 			"msgtype": map[string]any{
 				"type":        "string",
-				"enum":        []string{"text", "markdown"},
+				"enum":        []string{"text", "markdown", "image", "file", "video"},
 				"default":     "text",
-				"description": "WeCom webhook msgtype; markdown is passed through so WeChat renders bold, inline code, links, lists and quotes natively.",
+				"description": "text/markdown for content; image/file/video for media_url or media_base64.",
+			},
+			"media_url": map[string]any{
+				"type":        "string",
+				"description": "Public http/https URL of the image, file or video (private/loopback addresses are blocked).",
+			},
+			"media_base64": map[string]any{
+				"type":        "string",
+				"description": "Base64-encoded media bytes (data URI prefix is accepted).",
+			},
+			"file_name": map[string]any{
+				"type":        "string",
+				"description": "Display file name for file/video (inferred from URL when omitted).",
+			},
+			"md5": map[string]any{
+				"type":        "string",
+				"description": "Optional hex MD5 to verify downloaded/decoded media.",
 			},
 		},
-		"required":             []string{"content"},
+		"required":             []string{},
 		"additionalProperties": false,
 	},
 	"outputSchema": map[string]any{
@@ -246,8 +263,12 @@ func (s *Server) callTool(w http.ResponseWriter, r *http.Request, req rpcRequest
 		return
 	}
 	var args struct {
-		Content string `json:"content"`
-		MsgType string `json:"msgtype"`
+		Content     string `json:"content"`
+		MsgType     string `json:"msgtype"`
+		MediaURL    string `json:"media_url"`
+		MediaBase64 string `json:"media_base64"`
+		FileName    string `json:"file_name"`
+		MD5         string `json:"md5"`
 	}
 	if len(p.Arguments) > 0 {
 		if err := json.Unmarshal(p.Arguments, &args); err != nil {
@@ -255,15 +276,38 @@ func (s *Server) callTool(w http.ResponseWriter, r *http.Request, req rpcRequest
 			return
 		}
 	}
-	if strings.TrimSpace(args.Content) == "" {
-		writeError(w, req.ID, -32602, "invalid arguments: content is required", http.StatusOK)
-		return
-	}
 	if args.MsgType == "" {
 		args.MsgType = "text"
 	}
-	if args.MsgType != "text" && args.MsgType != "markdown" {
-		writeError(w, req.ID, -32602, "invalid arguments: msgtype must be text or markdown", http.StatusOK)
+	var bodyValue any
+	switch args.MsgType {
+	case "text", "markdown":
+		if strings.TrimSpace(args.Content) == "" {
+			writeError(w, req.ID, -32602, "invalid arguments: content is required", http.StatusOK)
+			return
+		}
+		bodyValue = map[string]any{"content": args.Content}
+	case "image", "file", "video":
+		if (args.MediaURL == "") == (args.MediaBase64 == "") {
+			writeError(w, req.ID, -32602, "invalid arguments: provide exactly one of media_url or media_base64", http.StatusOK)
+			return
+		}
+		ref := map[string]any{}
+		if args.MediaURL != "" {
+			ref["url"] = args.MediaURL
+		}
+		if args.MediaBase64 != "" {
+			ref["base64"] = args.MediaBase64
+		}
+		if args.FileName != "" {
+			ref["file_name"] = args.FileName
+		}
+		if args.MD5 != "" {
+			ref["md5"] = args.MD5
+		}
+		bodyValue = ref
+	default:
+		writeError(w, req.ID, -32602, "invalid arguments: msgtype must be text, markdown, image, file or video", http.StatusOK)
 		return
 	}
 
@@ -271,7 +315,7 @@ func (s *Server) callTool(w http.ResponseWriter, r *http.Request, req rpcRequest
 	// the webhook mux in-process (same auth, prefix, rate limit, history, error codes).
 	payload, err := json.Marshal(map[string]any{
 		"msgtype":    args.MsgType,
-		args.MsgType: map[string]any{"content": args.Content},
+		args.MsgType: bodyValue,
 	})
 	if err != nil {
 		writeError(w, req.ID, -32603, "internal error", http.StatusOK)

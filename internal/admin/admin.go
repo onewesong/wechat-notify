@@ -11,11 +11,10 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"wechat-notify/internal/ilink"
-	"wechat-notify/internal/markdown"
 	"wechat-notify/internal/store"
+	"wechat-notify/internal/webhook"
 )
 
 type Handler struct {
@@ -43,7 +42,7 @@ func fail(w http.ResponseWriter, code int, msg string) {
 }
 
 func decode(r *http.Request, v any) error {
-	return json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(v)
+	return json.NewDecoder(io.LimitReader(r.Body, 32<<20)).Decode(v)
 }
 
 func (h *Handler) authed(r *http.Request) bool {
@@ -216,19 +215,36 @@ func (h *Handler) Handler() http.Handler {
 
 	mux.HandleFunc("POST /api/test", h.api(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			KeyID   int64  `json:"key_id"`
-			Text    string `json:"text"`
-			MsgType string `json:"msgtype"`
+			KeyID       int64  `json:"key_id"`
+			Text        string `json:"text"`
+			MsgType     string `json:"msgtype"`
+			MediaURL    string `json:"media_url"`
+			MediaBase64 string `json:"media_base64"`
+			FileName    string `json:"file_name"`
+			MD5         string `json:"md5"`
 		}
-		if err := decode(r, &req); err != nil || strings.TrimSpace(req.Text) == "" {
-			fail(w, 400, "需要 key_id 与 text")
+		if err := decode(r, &req); err != nil {
+			fail(w, 400, "无效请求")
 			return
 		}
 		if req.MsgType == "" {
 			req.MsgType = "text"
 		}
-		if req.MsgType != "text" && req.MsgType != "markdown" {
-			fail(w, 400, "msgtype 只能是 text 或 markdown")
+		media := false
+		switch req.MsgType {
+		case "text", "markdown":
+			if strings.TrimSpace(req.Text) == "" {
+				fail(w, 400, "需要 key_id 与 text")
+				return
+			}
+		case "image", "file", "video":
+			media = true
+			if (req.MediaURL == "") == (req.MediaBase64 == "") {
+				fail(w, 400, "媒体消息需要 media_url 或 media_base64 二选一")
+				return
+			}
+		default:
+			fail(w, 400, "msgtype 只能是 text / markdown / image / file / video")
 			return
 		}
 		keys, err := h.st.Keys()
@@ -247,28 +263,24 @@ func (h *Handler) Handler() http.Handler {
 			fail(w, 400, "key 不存在")
 			return
 		}
-		st, _ := h.st.Settings()
-		final := req.Text
-		if req.MsgType == "markdown" && st.MarkdownRender {
-			final = markdown.Render(final)
+		in := webhook.DispatchInput{
+			MsgType:  req.MsgType,
+			Content:  req.Text,
+			SourceIP: "admin-test",
 		}
-		if k.Prefix != "" {
-			final = k.Prefix + st.PrefixSeparator + final
+		if media {
+			ref := &webhook.MediaRef{URL: req.MediaURL, Base64: req.MediaBase64, FileName: req.FileName, MD5: req.MD5}
+			switch req.MsgType {
+			case "image":
+				in.Image = ref
+			case "file":
+				in.File = ref
+			case "video":
+				in.Video = ref
+			}
 		}
-		started := time.Now()
-		code, msg := h.il.Send(final)
-		if k.Record {
-			_ = h.st.AddMessage(store.Message{
-				KeyID: k.ID, KeyName: k.Name, MsgType: req.MsgType, Content: final,
-				SourceIP: "admin-test", ErrCode: code, ErrMsg: msg,
-				DurationMS: time.Since(started).Milliseconds(),
-			})
-		}
-		if code != 0 {
-			writeJSON(w, 200, map[string]any{"ok": false, "errcode": code, "errmsg": msg, "content": final})
-			return
-		}
-		writeJSON(w, 200, map[string]any{"ok": true, "errcode": 0, "errmsg": "ok", "content": final})
+		code, msg, final := webhook.Dispatch(h.st, h.il, *k, in)
+		writeJSON(w, 200, map[string]any{"ok": code == 0, "errcode": code, "errmsg": msg, "content": final})
 	}))
 
 	// Static SPA with history fallback.

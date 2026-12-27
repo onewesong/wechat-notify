@@ -249,3 +249,42 @@ func TestTransportGuards(t *testing.T) {
 		t.Fatal("传输层探测不应触达 webhook")
 	}
 }
+
+func TestToolCallMedia(t *testing.T) {
+	f := newFixture(t)
+	out := f.post(t, `{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"send_wechat_message","arguments":{"msgtype":"image","media_url":"https://example.com/a.png","md5":"d41d8cd98f00b204e9800998ecf8427e"}}}`, f.plain)
+	if resultMap(t, out)["isError"] != false {
+		t.Fatalf("图片调用应成功: %v", out)
+	}
+	if f.cap.count != 1 || f.cap.path != webhookPath || f.cap.key != f.plain {
+		t.Fatal("媒体调用也必须走同一 webhook 与同一 API Key")
+	}
+	var body map[string]any
+	if err := json.Unmarshal([]byte(f.cap.body), &body); err != nil {
+		t.Fatal(err)
+	}
+	img, ok := body["image"].(map[string]any)
+	if body["msgtype"] != "image" || !ok || img["url"] != "https://example.com/a.png" || img["md5"] != "d41d8cd98f00b204e9800998ecf8427e" {
+		t.Fatalf("媒体转发体不正确: %v", body)
+	}
+
+	out = f.post(t, `{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"send_wechat_message","arguments":{"msgtype":"video","media_base64":"AAAA","file_name":"clip.mp4"}}}`, f.plain)
+	if resultMap(t, out)["isError"] != false {
+		t.Fatalf("视频调用应成功: %v", out)
+	}
+	body = nil
+	_ = json.Unmarshal([]byte(f.cap.body), &body)
+	vid := body["video"].(map[string]any)
+	if body["msgtype"] != "video" || vid["base64"] != "AAAA" || vid["file_name"] != "clip.mp4" {
+		t.Fatalf("视频转发体不正确: %v", body)
+	}
+
+	out = f.post(t, `{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"send_wechat_message","arguments":{"msgtype":"file"}}}`, f.plain)
+	if errorCode(t, out) != -32602 {
+		t.Fatalf("缺少 media_url/media_base64 应报错: %v", out)
+	}
+	out = f.post(t, `{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"send_wechat_message","arguments":{"msgtype":"text"}}}`, f.plain)
+	if errorCode(t, out) != -32602 {
+		t.Fatalf("text 缺少 content 应报错: %v", out)
+	}
+}

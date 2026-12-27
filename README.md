@@ -101,6 +101,23 @@ curl -X POST 'http://127.0.0.1:9479/cgi-bin/webhook/send?key=<API_KEY>' \
 |---|---|---|
 | `text` | `{"msgtype":"text","text":{"content":"..."}}` | 文本，前缀注入到 content 前 |
 | `markdown` | `{"msgtype":"markdown","markdown":{"content":"..."}}` | 默认按原文透传，由微信客户端原生渲染；可选开启服务端纯文本排版 |
+| `image` | `{"msgtype":"image","image":{"base64":"...","md5":"..."}}` 或 `{"image":{"url":"..."}}` | 图片（PNG/JPEG/GIF/WEBP），支持企微 `base64`+`md5` 或公网 URL |
+| `file` | `{"msgtype":"file","file":{"url":"...","file_name":"..."}}` 或 `{"file":{"base64":"...","file_name":"..."}}` | 文件附件；企业微信 `media_id` 不适用，请改用 `url`/`base64` |
+| `video` | `{"msgtype":"video","video":{"url":"..."}}` 或 `{"video":{"base64":"..."}}` | 视频（MP4/MOV） |
+
+三种媒体类型都走 iLink 的 `getuploadurl` → CDN AES-128-ECB 上传 → `sendmessage`，上限 20 MiB；若该 Key 配了前缀，会先发一条带前缀的说明文字再发媒体，历史记录只存描述（如 `[图片] photo.png (26688 B)`），不存 base64。媒体 URL 仅允许公网 http/https，内建 SSRF 防护，拦截回环、私网、链路本地（含 `169.254.169.254`）与 CGNAT 地址，最多 3 次重定向。
+
+```bash
+# 图片（企微兼容 base64 + 可选 md5；也接受 data:image/png;base64,...）
+curl -X POST 'https://wx-hook.example.com/cgi-bin/webhook/send?key=<API_KEY>' \
+  -H 'Content-Type: application/json' \
+  -d '{"msgtype":"image","image":{"base64":"<BASE64>","md5":"<MD5>"}}'
+
+# 文件 / 视频（公网 URL）
+curl -X POST 'https://wx-hook.example.com/cgi-bin/webhook/send?key=<API_KEY>' \
+  -H 'Content-Type: application/json' \
+  -d '{"msgtype":"file","file":{"url":"https://example.com/report.pdf","file_name":"report.pdf"}}'
+```
 
 ### Markdown 支持说明
 
@@ -127,7 +144,7 @@ curl -X POST 'http://127.0.0.1:9479/cgi-bin/webhook/send?key=<API_KEY>' \
 |---|---|
 | `0` | 成功 |
 | `40001` | 缺失 / 无效 / 已停用 API Key |
-| `40003` | 参数错误（JSON、msgtype、空 content） |
+| `40003` | 参数错误（JSON、msgtype、空 content、媒体格式/大小/md5/URL 不合法） |
 | `45009` | 触发该 Key 的每分钟限流 |
 | `50001` | 微信会话失效，已自动重新发起扫码 |
 | `50002` | 暂无会话上下文（需先给机器人发一条消息） |
@@ -160,10 +177,14 @@ curl -X POST 'http://127.0.0.1:9479/cgi-bin/webhook/send?key=<API_KEY>' \
 
 | 参数 | 类型 | 说明 |
 |---|---|---|
-| `content` | string（必填） | 消息内容，服务端按 Key 配置注入前缀 |
-| `msgtype` | `text` / `markdown` | 默认 `text`；markdown 默认原文透传，由微信原生渲染（可选 `markdown_render` 降级排版） |
+| `msgtype` | `text` / `markdown` / `image` / `file` / `video` | 默认 `text`；markdown 默认原文透传，由微信原生渲染（可选 `markdown_render` 降级排版） |
+| `content` | string（文本必填） | 文本/markdown 内容，服务端按 Key 配置注入前缀 |
+| `media_url` | string（媒体二选一） | 公网 http/https 媒体地址（私网/回环被拦截） |
+| `media_base64` | string（媒体二选一） | Base64 媒体内容（接受 data URI） |
+| `file_name` | string（可选） | 文件/视频显示名，URL 时自动推断 |
+| `md5` | string（可选） | 媒体十六进制 MD5 校验 |
 
-返回 `content[0].text` 与 `structuredContent` 均为 `{"errcode":0,"errmsg":"ok"}`；非 0 时 `isError: true`。未知工具、空 content、非法 msgtype 返回 `-32602`。
+返回 `content[0].text` 与 `structuredContent` 均为 `{"errcode":0,"errmsg":"ok"}`；非 0 时 `isError: true`。未知工具、空 content、非法 msgtype 或媒体参数返回 `-32602`；媒体格式/下载失败经 Webhook 层映射为 `40003`。
 
 ```bash
 curl -s -X POST 'https://wx-hook.example.com/mcp' \

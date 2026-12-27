@@ -46,13 +46,27 @@ func New(st *store.Store, il *ilink.Client) *Handler {
 }
 
 type request struct {
-	MsgType  string `json:"msgtype"`
-	Text     *body  `json:"text"`
-	Markdown *body  `json:"markdown"`
+	MsgType  string    `json:"msgtype"`
+	Text     *body     `json:"text"`
+	Markdown *body     `json:"markdown"`
+	Image    *MediaRef `json:"image"`
+	File     *MediaRef `json:"file"`
+	Video    *MediaRef `json:"video"`
 }
 
 type body struct {
 	Content string `json:"content"`
+}
+
+// DispatchInput describes one delivery under an authenticated API key.
+// Shared by the public webhook and the Admin "test push" endpoint.
+type DispatchInput struct {
+	MsgType  string
+	Content  string
+	Image    *MediaRef
+	File     *MediaRef
+	Video    *MediaRef
+	SourceIP string
 }
 
 func write(w http.ResponseWriter, errcode int, errmsg string) {
@@ -128,8 +142,89 @@ func renderContent(msgType, content string, k store.APIKey, st store.Settings) s
 	return final
 }
 
-func (h *Handler) send(w http.ResponseWriter, r *http.Request) {
+// Dispatch validates, sends and records one message under an authenticated key.
+// It returns (errcode, errmsg, finalContent); errcode == 0 on success.
+func Dispatch(st *store.Store, il *ilink.Client, k store.APIKey, in DispatchInput) (int, string, string) {
 	started := time.Now()
+	msgType := in.MsgType
+	content := in.Content
+	var ref *MediaRef
+	switch msgType {
+	case "text", "markdown":
+	case "image", "file", "video":
+		ref = map[string]*MediaRef{"image": in.Image, "file": in.File, "video": in.Video}[msgType]
+	case "":
+		msgType = "text"
+	default:
+		return codeBadParam, "unsupported msgtype (text|markdown|image|file|video)", ""
+	}
+	var mediaData []byte
+	var fileName string
+	if ref != nil {
+		var err error
+		mediaData, fileName, err = resolveMedia(msgType, ref)
+		if err != nil {
+			return codeBadParam, err.Error(), ""
+		}
+		content = mediaDescriptor(msgType, fileName, len(mediaData))
+	} else if strings.TrimSpace(content) == "" {
+		return codeBadParam, "empty content", ""
+	}
+
+	settings, err := st.Settings()
+	if err != nil {
+		return codeUpstream, "settings unavailable", ""
+	}
+	final := renderContent(msgType, content, k, settings)
+
+	st.TouchKey(k.ID)
+	var code int
+	var msg string
+	if ref == nil {
+		code, msg = il.Send(final)
+	} else {
+		// Key prefix is sent as a short caption before the media so the source
+		// stays identifiable; the descriptor (never base64) is stored in history.
+		if k.Prefix != "" {
+			if c, m := il.Send(final); c != 0 {
+				code, msg = c, m
+			}
+		}
+		if code == 0 {
+			switch msgType {
+			case "image":
+				code, msg = il.SendImage("", "", mediaData)
+			case "file":
+				code, msg = il.SendFile("", "", mediaData, fileName)
+			case "video":
+				code, msg = il.SendVideo("", "", mediaData)
+			}
+		}
+	}
+	outCode, outMsg := codeOK, "ok"
+	if code != 0 {
+		switch code {
+		case ilink.ErrStale:
+			outCode, outMsg = codeStale, msg
+		case ilink.ErrNoContext:
+			outCode, outMsg = codeNoCtx, msg
+		default:
+			outCode, outMsg = codeUpstream, msg
+		}
+		log.Printf("[webhook] key=%s(id=%d) 发送失败: %s", k.Name, k.ID, msg)
+	}
+
+	if k.Record {
+		_ = st.AddMessage(store.Message{
+			KeyID: k.ID, KeyName: k.Name, MsgType: msgType, Content: final,
+			SourceIP: in.SourceIP, ErrCode: outCode, ErrMsg: outMsg,
+			DurationMS: time.Since(started).Milliseconds(),
+		})
+	}
+	return outCode, outMsg, final
+}
+
+func (h *Handler) send(w http.ResponseWriter, r *http.Request) {
 	plain := PresentedKey(r)
 	if plain == "" {
 		write(w, codeBadKey, "missing api key (use ?key= or X-API-Key)")
@@ -145,64 +240,32 @@ func (h *Handler) send(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req request
-	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+	dec := json.NewDecoder(io.LimitReader(r.Body, 32<<20))
 	if err := dec.Decode(&req); err != nil {
 		write(w, codeBadParam, "invalid JSON body")
 		return
 	}
-	var content string
-	msgType := req.MsgType
-	switch msgType {
-	case "text":
-		if req.Text != nil {
-			content = req.Text.Content
-		}
+	code, msg, _ := Dispatch(h.st, h.il, k, DispatchInput{
+		MsgType:  req.MsgType,
+		Content:  contentOf(req),
+		Image:    req.Image,
+		File:     req.File,
+		Video:    req.Video,
+		SourceIP: ClientIP(r),
+	})
+	write(w, code, msg)
+}
+
+func contentOf(req request) string {
+	switch req.MsgType {
 	case "markdown":
 		if req.Markdown != nil {
-			content = req.Markdown.Content
-		}
-	case "":
-		msgType = "text"
-		if req.Text != nil {
-			content = req.Text.Content
+			return req.Markdown.Content
 		}
 	default:
-		write(w, codeBadParam, "unsupported msgtype (text|markdown)")
-		return
-	}
-	if strings.TrimSpace(content) == "" {
-		write(w, codeBadParam, "empty content")
-		return
-	}
-
-	st, err := h.st.Settings()
-	if err != nil {
-		write(w, codeUpstream, "settings unavailable")
-		return
-	}
-	final := renderContent(msgType, content, k, st)
-
-	h.st.TouchKey(k.ID)
-	code, msg := h.il.Send(final)
-	outCode, outMsg := codeOK, "ok"
-	if code != 0 {
-		switch code {
-		case ilink.ErrStale:
-			outCode, outMsg = codeStale, msg
-		case ilink.ErrNoContext:
-			outCode, outMsg = codeNoCtx, msg
-		default:
-			outCode, outMsg = codeUpstream, msg
+		if req.Text != nil {
+			return req.Text.Content
 		}
-		log.Printf("[webhook] key=%s(id=%d) 发送失败: %s", k.Name, k.ID, msg)
 	}
-
-	if k.Record {
-		_ = h.st.AddMessage(store.Message{
-			KeyID: k.ID, KeyName: k.Name, MsgType: msgType, Content: final,
-			SourceIP: ClientIP(r), ErrCode: outCode, ErrMsg: outMsg,
-			DurationMS: time.Since(started).Milliseconds(),
-		})
-	}
-	write(w, outCode, outMsg)
+	return ""
 }

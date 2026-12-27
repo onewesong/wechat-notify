@@ -250,13 +250,28 @@ function TestPanel({ keys, notify, onRefresh }: {
   onRefresh: () => Promise<void>
 }) {
   const [keyID, setKeyID] = useState<number>(0)
-  const [msgtype, setMsgtype] = useState<'text' | 'markdown'>('text')
+  const [msgtype, setMsgtype] = useState<'text' | 'markdown' | 'image' | 'file' | 'video'>('text')
   const [text, setText] = useState('')
+  const [mediaURL, setMediaURL] = useState('')
+  const [mediaBase64, setMediaBase64] = useState('')
+  const [fileName, setFileName] = useState('')
+  const [md5, setMd5] = useState('')
   const [result, setResult] = useState('')
   useEffect(() => { if (!keyID && keys.length) setKeyID(keys[0].id) }, [keys, keyID])
+  const isMedia = msgtype === 'image' || msgtype === 'file' || msgtype === 'video'
+  const canSend = !!keyID && (isMedia ? !!(mediaURL.trim() || mediaBase64.trim()) : !!text.trim())
   const send = async () => {
     try {
-      const r = await post<{ ok: boolean; errcode: number; errmsg: string; content: string }>('/api/test', { key_id: keyID, text, msgtype })
+      const payload: Record<string, unknown> = { key_id: keyID, msgtype }
+      if (isMedia) {
+        if (mediaURL.trim()) payload.media_url = mediaURL.trim()
+        if (mediaBase64.trim()) payload.media_base64 = mediaBase64.trim()
+        if (fileName.trim()) payload.file_name = fileName.trim()
+        if (md5.trim()) payload.md5 = md5.trim()
+      } else {
+        payload.text = text
+      }
+      const r = await post<{ ok: boolean; errcode: number; errmsg: string; content: string }>('/api/test', payload)
       setResult(`${r.ok ? '✅' : '❌'} errcode=${r.errcode} errmsg=${r.errmsg}\n最终内容：${r.content}`)
       notify(r.ok ? '推送成功，请查看微信' : '推送失败，见结果')
       await onRefresh()
@@ -265,17 +280,25 @@ function TestPanel({ keys, notify, onRefresh }: {
   return (
     <section className="card wide">
       <h2>测试消息推送</h2>
-      <p className="hint">使用所选 Key 的前缀与配置向当前微信会话发送消息；Markdown 默认原文发送，由微信原生渲染加粗、行内代码、链接、列表与引用。</p>
+      <p className="hint">使用所选 Key 的前缀与配置向当前微信会话发送消息；Markdown 默认原文发送，媒体支持图片（PNG/JPEG/GIF/WEBP）、文件与视频（MP4/MOV），上限 20 MiB，可用公网 URL 或 base64。</p>
       <div className="form">
         <label>使用 Key<select value={keyID} onChange={e => setKeyID(Number(e.target.value))}>
           {keys.map(k => <option key={k.id} value={k.id}>{k.name}（{k.key_hint}）</option>)}
         </select></label>
-        <label>消息格式<select value={msgtype} onChange={e => setMsgtype(e.target.value as 'text' | 'markdown')}>
+        <label>消息格式<select value={msgtype} onChange={e => setMsgtype(e.target.value as typeof msgtype)}>
           <option value="text">text（原样）</option>
           <option value="markdown">markdown（原生渲染）</option>
+          <option value="image">image（图片）</option>
+          <option value="file">file（文件）</option>
+          <option value="video">video（视频）</option>
         </select></label>
-        <label className="full">消息内容<textarea rows={4} value={text} onChange={e => setText(e.target.value)} placeholder={msgtype === 'markdown' ? '## 服务告警\n\n- **磁盘** 使用率 90%\n- [查看详情](https://example.com)' : '你好，这是一条测试消息'} /></label>
-        <button onClick={() => void send()} disabled={!keyID || !text.trim()}>发送测试消息</button>
+        {isMedia ? <>
+          <label className="full">公网 URL<input value={mediaURL} onChange={e => setMediaURL(e.target.value)} placeholder="https://example.com/photo.png（内网/回环地址会被拦截）" /></label>
+          <label className="full">或 Base64（含 data: 前缀亦可）<textarea rows={3} value={mediaBase64} onChange={e => setMediaBase64(e.target.value)} placeholder="iVBORw0KGgo..." /></label>
+          <label>文件名<input value={fileName} onChange={e => setFileName(e.target.value)} placeholder="可选，URL 自动推断" /></label>
+          <label>MD5 校验<input value={md5} onChange={e => setMd5(e.target.value)} placeholder="可选，十六进制" /></label>
+        </> : <label className="full">消息内容<textarea rows={4} value={text} onChange={e => setText(e.target.value)} placeholder={msgtype === 'markdown' ? '## 服务告警\n\n- **磁盘** 使用率 90%\n- [查看详情](https://example.com)' : '你好，这是一条测试消息'} /></label>}
+        <button onClick={() => void send()} disabled={!canSend}>发送测试消息</button>
       </div>
       {result && <pre className="result">{result}</pre>}
     </section>
@@ -323,7 +346,7 @@ function McpPanel({ settings, notify }: {
       </section>
       <section className="card wide">
         <h2>能力与边界</h2>
-        <p>工具 <code>send_wechat_message</code> 参数：<code>content</code>（必填）、<code>msgtype</code>（text / markdown，默认 text；markdown 默认原文透传，由微信原生渲染）。内部只转发到 <code>/cgi-bin/webhook/send</code>，返回企微风格 <code>{'{"errcode":0,"errmsg":"ok"}'}</code>。</p>
+        <p>工具 <code>send_wechat_message</code> 参数：<code>msgtype</code>（text / markdown / image / file / video，默认 text）；文本用 <code>content</code>，媒体用 <code>media_url</code> 或 <code>media_base64</code>（可选 <code>file_name</code>、<code>md5</code>）。markdown 默认原文透传，由微信原生渲染。内部只转发到 <code>/cgi-bin/webhook/send</code>，返回企微风格 <code>{'{"errcode":0,"errmsg":"ok"}'}</code>。</p>
         <p className="hint">不提供 resources / prompts / logging，也不暴露任何管理 API（密钥增删、消息记录、设置修改均不可通过 MCP 调用）。</p>
         <pre>{listTools}</pre>
       </section>
@@ -416,7 +439,17 @@ function SettingsPanel({ settings, onRefresh, notify }: {
 # Markdown（原文发送，微信原生渲染加粗/行内代码/链接/列表/引用）
 curl -X POST '${form.webhook_public_url || 'https://<webhook-host>'}/cgi-bin/webhook/send?key=<API_KEY>' \\
   -H 'Content-Type: application/json' \\
-  -d '{"msgtype":"markdown","markdown":{"content":"## 服务告警\\n\\n- **磁盘** 90%"}}'`}</pre>
+  -d '{"msgtype":"markdown","markdown":{"content":"## 服务告警\\n\\n- **磁盘** 90%"}}'
+
+# 图片（企微 base64 + 可选 md5，也支持 image.url）
+curl -X POST '${form.webhook_public_url || 'https://<webhook-host>'}/cgi-bin/webhook/send?key=<API_KEY>' \\
+  -H 'Content-Type: application/json' \\
+  -d '{"msgtype":"image","image":{"base64":"<BASE64>","md5":"<MD5>"}}'
+
+# 文件 / 视频（公网 URL，或 file.base64 / video.base64）
+curl -X POST '${form.webhook_public_url || 'https://<webhook-host>'}/cgi-bin/webhook/send?key=<API_KEY>' \\
+  -H 'Content-Type: application/json' \\
+  -d '{"msgtype":"file","file":{"url":"https://example.com/report.pdf","file_name":"report.pdf"}}'`}</pre>
       </section>
     </div>
   )

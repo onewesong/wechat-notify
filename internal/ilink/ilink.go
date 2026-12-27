@@ -489,25 +489,39 @@ func itemText(item any) string {
 	return str(ti, "text")
 }
 
-// Send delivers a text message to the default (logged-in) conversation.
-// It returns (0, "ok") on success, otherwise an application error code from
-// the constants above and a human readable reason.
-func (c *Client) Send(text string) (int, string) {
+// defaultTarget returns the logged-in user id and a usable context token.
+func (c *Client) defaultTarget() (string, string) {
 	c.mu.RLock()
-	to, ctx := c.state.UserID, ""
-	ctx = c.state.ContextTokens[to]
+	defer c.mu.RUnlock()
+	to, ctx := c.state.UserID, c.state.ContextTokens[c.state.UserID]
 	if ctx == "" {
 		for _, v := range c.state.ContextTokens {
 			ctx = v
 		}
 	}
-	c.mu.RUnlock()
+	return to, ctx
+}
+
+// Send delivers a text message to the default (logged-in) conversation.
+// It returns (0, "ok") on success, otherwise an application error code from
+// the constants above and a human readable reason.
+func (c *Client) Send(text string) (int, string) {
+	to, ctx := c.defaultTarget()
 	return c.SendTo(to, ctx, text)
 }
 
 // SendTo delivers a text message to a specific conversation identified by
 // to (from_user_id) and contextToken. Used for replying to slash commands.
 func (c *Client) SendTo(to, contextToken, text string) (int, string) {
+	return c.SendItem(to, contextToken, map[string]any{
+		"type":      1,
+		"text_item": map[string]string{"text": text},
+	})
+}
+
+// SendItem delivers one arbitrary item_list entry (text, image, file or video)
+// to a conversation. to/contextToken may be empty to use the default target.
+func (c *Client) SendItem(to, contextToken string, item map[string]any) (int, string) {
 	c.mu.RLock()
 	token, base := c.state.Token, c.state.BaseURL
 	if to == "" {
@@ -530,7 +544,7 @@ func (c *Client) SendTo(to, contextToken, text string) (int, string) {
 			"client_id":     fmt.Sprintf("wechat-notify-%d", time.Now().UnixNano()),
 			"message_type":  2,
 			"message_state": 2,
-			"item_list":     []any{map[string]any{"type": 1, "text_item": map[string]string{"text": text}}},
+			"item_list":     []any{item},
 			"context_token": contextToken,
 		},
 		"base_info": map[string]string{"channel_version": channelVersion},
