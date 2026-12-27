@@ -1,0 +1,23 @@
+services:
+  wechat-notify:
+    build:
+      context: .
+      args:
+        VERSION: "${WECHAT_NOTIFY_VERSION:-dev}"
+    image: "wechat-notify:${WECHAT_NOTIFY_VERSION:-dev}"
+    init: true
+    restart: unless-stopped
+    environment:
+      ADMIN_ADDR: "0.0.0.0:9478"
+      WEBHOOK_ADDR: "0.0.0.0:9479"
+      NOTIFY_DATA: "/data"
+      TZ: "Asia/Shanghai"
+      # ADMIN_TOKEN: "${ADMIN_TOKEN:-}"            # 无外层 SSO 时建议设置
+      # MCP_ALLOWED_ORIGINS: "${MCP_ALLOWED_ORIGINS:-}"
+    volumes:
+      - "./data:/data"
+    ports:
+      # Admin 只绑回环；公网请前置 Tunnel / Access，切勿直接暴露 9478
+      - "127.0.0.1:9478:9478"
+      # Webhook + /mcp 由 API Key 保护；需要公网直连时改成 "0.0.0.0:9479:9479"
+      - "127.0.0.1:9479:9479"

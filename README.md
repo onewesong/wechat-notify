@@ -1,5 +1,10 @@
 # wechat-notify
 
+![CI](https://github.com/onewesong/wechat-notify/actions/workflows/ci.yml/badge.svg)
+![Release](https://img.shields.io/github/v/release/onewesong/wechat-notify)
+![Docker Image](https://img.shields.io/badge/ghcr.io-onewesong%2Fwechat--notify-blue)
+![License](https://img.shields.io/github/license/onewesong/wechat-notify)
+
 把微信 iLink 机器人通道封装成 **企业微信机器人 Webhook 兼容** 的通知服务：一条 curl 就能把消息推到微信。Go 单二进制 + 内嵌 Web 管理后台，前后端分离但无需单独部署前端。
 
 > English: a self-hosted WeChat notification gateway exposing a WeCom-compatible webhook, with an embedded React admin UI, multiple API keys, per-key message prefixes, rate limiting and configurable message history.
@@ -41,7 +46,32 @@
 
 目录：`cmd/server`（入口）、`internal/{ilink,store,admin,webhook,mcp}`、`web/`（Vite + React + TS 前端源码）、`web/dist`（构建产物，已入库供 embed）、根 `embed.go`。
 
-## 快速开始
+## 安装
+
+### 一键安装二进制（Linux / macOS / Windows）
+
+自动按系统与架构下载最新 Release，并校验 `checksums.txt`：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/onewesong/wechat-notify/main/install.sh | sh
+# 指定版本或安装目录：
+curl -fsSL https://raw.githubusercontent.com/onewesong/wechat-notify/main/install.sh | VERSION=v1.1.1 BINDIR="$HOME/.local/bin" sh
+```
+
+### Docker / Docker Compose
+
+镜像发布在 GitHub Container Registry：`ghcr.io/onewesong/wechat-notify`（`linux/amd64` + `linux/arm64`，约 20 MB）。
+
+```bash
+docker run --rm -p 127.0.0.1:9478:9478 -p 127.0.0.1:9479:9479 \
+  -v "$PWD/data:/data" ghcr.io/onewesong/wechat-notify:latest
+```
+
+或在仓库根目录用 `docker compose up -d --build`（见 `docker-compose.yml`）。容器内默认 `ADMIN_ADDR=0.0.0.0:9478`、`WEBHOOK_ADDR=0.0.0.0:9479`、`NOTIFY_DATA=/data`、`TZ=Asia/Shanghai`；`/data` 持久化 `notify.db` 与 `state.json`。**Admin 端口切勿直接暴露公网**，只绑回环并在外层挂 SSO/Access 或设置 `ADMIN_TOKEN`；Docker 部署首次扫码请打开 `http://127.0.0.1:9478/login/qr.png` 或后台「登录状态」页。
+
+镜像标签策略：push `main` → `edge`、`sha-<shortsha>`；push tag `vX.Y.Z` → `X.Y.Z`、`X.Y`、`X`、`latest`。
+
+### 源码构建
 
 ```bash
 git clone https://github.com/onewesong/wechat-notify.git
@@ -170,10 +200,14 @@ ingress:
 ## 开发
 
 ```bash
-make web       # npm install + 前端构建 + 重新编译二进制
-make dev       # 前端 dev server（/api 代理到 9478）
-make test vet  # Go 检查
+make web              # npm install + 前端构建 + 重新编译二进制
+make dev              # 前端 dev server（/api 代理到 9478）
+make test vet         # Go 检查
+make docker-build     # 本地构建镜像（VERSION 可覆盖）
+make goreleaser-check # 校验 Release 配置
 ```
+
+Release 由 GitHub Actions 自动完成：push `v*` tag 时 GoReleaser 发布 `linux/darwin/windows` × `amd64/arm64` 二进制（`tar.gz` / Windows `zip` + `checksums.txt`），同时 `docker/build-push-action` 发布多平台镜像到 GHCR。
 
 ## License
 
