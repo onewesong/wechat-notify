@@ -71,13 +71,22 @@ type Status struct {
 
 // Client owns the WeChat session. It is safe for concurrent use.
 type Client struct {
-	mu       sync.RWMutex
-	state    State
-	login    *Login
-	dataDir  string
-	adminURL string
-	lastUpd  time.Time
-	lastErr  string
+	mu        sync.RWMutex
+	state     State
+	login     *Login
+	dataDir   string
+	adminURL  string
+	lastUpd   time.Time
+	lastErr   string
+	onMessage func(from, contextToken, text string)
+}
+
+// SetOnMessage registers a handler for inbound text messages delivered by
+// getupdates. It is called asynchronously, outside the client lock.
+func (c *Client) SetOnMessage(fn func(from, contextToken, text string)) {
+	c.mu.Lock()
+	c.onMessage = fn
+	c.mu.Unlock()
 }
 
 // New creates a client. adminURL is only used in log messages pointing at the
@@ -427,6 +436,9 @@ func (c *Client) updatesLoop() {
 		if nb := str(resp, "get_updates_buf"); nb != "" {
 			c.state.SyncBuf = nb
 		}
+		type inbound struct{ from, contextToken, text string }
+		var incoming []inbound
+		onMessage := c.onMessage
 		if msgs, ok := resp["msgs"].([]any); ok {
 			for _, m := range msgs {
 				msg, ok := m.(map[string]any)
@@ -437,23 +449,52 @@ func (c *Client) updatesLoop() {
 				if from != "" && ct != "" {
 					c.state.ContextTokens[from] = ct
 				}
+				if onMessage != nil && from != "" && ct != "" {
+					for _, item := range msgItems(msg) {
+						if text := itemText(item); text != "" {
+							incoming = append(incoming, inbound{from, ct, text})
+						}
+					}
+				}
 			}
 		}
 		c.lastUpd = time.Now()
 		c.mu.Unlock()
 		c.saveState()
+		for _, in := range incoming {
+			go onMessage(in.from, in.contextToken, in.text)
+		}
 		time.Sleep(time.Second)
 	}
 }
 
 // ---------- send ----------
 
-// Send delivers a text message. It returns (0, "ok") on success, otherwise an
-// application error code from the constants above and a human readable reason.
+// msgItems extracts the item_list array from a WeixinMessage.
+func msgItems(msg map[string]any) []any {
+	items, _ := msg["item_list"].([]any)
+	return items
+}
+
+// itemText returns the text of a type=1 TEXT item, if any.
+func itemText(item any) string {
+	m, ok := item.(map[string]any)
+	if !ok || num(m, "type") != 1 {
+		return ""
+	}
+	ti, ok := m["text_item"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	return str(ti, "text")
+}
+
+// Send delivers a text message to the default (logged-in) conversation.
+// It returns (0, "ok") on success, otherwise an application error code from
+// the constants above and a human readable reason.
 func (c *Client) Send(text string) (int, string) {
 	c.mu.RLock()
-	token, base, uid, ctx := c.state.Token, c.state.BaseURL, c.state.UserID, ""
-	to := uid
+	to, ctx := c.state.UserID, ""
 	ctx = c.state.ContextTokens[to]
 	if ctx == "" {
 		for _, v := range c.state.ContextTokens {
@@ -461,10 +502,25 @@ func (c *Client) Send(text string) (int, string) {
 		}
 	}
 	c.mu.RUnlock()
+	return c.SendTo(to, ctx, text)
+}
+
+// SendTo delivers a text message to a specific conversation identified by
+// to (from_user_id) and contextToken. Used for replying to slash commands.
+func (c *Client) SendTo(to, contextToken, text string) (int, string) {
+	c.mu.RLock()
+	token, base := c.state.Token, c.state.BaseURL
+	if to == "" {
+		to = c.state.UserID
+	}
+	if contextToken == "" {
+		contextToken = c.state.ContextTokens[to]
+	}
+	c.mu.RUnlock()
 	if token == "" {
 		return ErrStale, "未登录或会话已失效，请在管理后台扫码登录"
 	}
-	if to == "" || ctx == "" {
+	if to == "" || contextToken == "" {
 		return ErrNoContext, "暂无可用会话上下文（需先在微信里给机器人发一条消息）"
 	}
 	body := map[string]any{
@@ -475,7 +531,7 @@ func (c *Client) Send(text string) (int, string) {
 			"message_type":  2,
 			"message_state": 2,
 			"item_list":     []any{map[string]any{"type": 1, "text_item": map[string]string{"text": text}}},
-			"context_token": ctx,
+			"context_token": contextToken,
 		},
 		"base_info": map[string]string{"channel_version": channelVersion},
 	}

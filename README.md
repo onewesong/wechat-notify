@@ -181,6 +181,20 @@ curl -s -X POST 'https://wx-hook.example.com/mcp' \
 
 设置项：`record_enabled`（是否记录）、`max_records`（保留上限，0 = 不保留）、`default_rate_limit`、`prefix_separator`（前缀与内容之间的分隔符）、`webhook_public_url`（仅用于后台展示调用示例）、`markdown_render`（默认关闭；开启时把 `msgtype=markdown` 降级转换为微信可读纯文本排版）。「测试推送」页可选 `text` / `markdown` 并查看最终发出的内容。
 
+## 微信斜杠命令
+
+在微信里直接给机器人发以 `/` 开头的消息即可操作。通道绑定扫码登录的本人微信，因此不做身份/权限分层；回复会沿当前会话 `context_token` 发回。
+
+| 命令 | 说明 |
+|---|---|
+| `/help` | 查看命令菜单 |
+| `/ping` | 连通性检查（含版本与登录状态） |
+| `/status` | 登录状态、会话上下文数、Key 与消息条数 |
+| `/list` | 列出所有 API Key（不回显明文；兼容 `/keys`） |
+| `/add <名称> [--prefix 前缀] [--limit N] [--no-record] [--note 备注]` | 新建 Key，明文仅显示一次（兼容 `/addkey`） |
+
+轮换、前缀/限流修改、启停、删除 Key 以及全局设置都放在 Web 管理后台，不通过微信命令暴露。
+
 ## 配置参数
 
 | flag | 环境变量 | 默认 | 说明 |

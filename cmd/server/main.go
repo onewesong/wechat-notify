@@ -13,6 +13,7 @@ import (
 
 	notify "wechat-notify"
 	"wechat-notify/internal/admin"
+	"wechat-notify/internal/commands"
 	"wechat-notify/internal/ilink"
 	"wechat-notify/internal/mcp"
 	"wechat-notify/internal/store"
@@ -67,7 +68,12 @@ func main() {
 	}
 
 	il := ilink.New(*dataDir, "http://"+*adminAddr)
+	cmdHandler := commands.New(st, il, commands.Options{Version: version})
+	il.SetOnMessage(func(from, contextToken, text string) {
+		cmdHandler.Handle(from, contextToken, text)
+	})
 	il.Start()
+	log.Printf("微信斜杠命令已启用：/help（绑定本人微信通道，所有命令直接可用）")
 
 	fsys, err := fs.Sub(notify.WebFS, "web/dist")
 	if err != nil {
