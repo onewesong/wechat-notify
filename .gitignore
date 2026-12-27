@@ -1,0 +1,24 @@
+# runtime data / secrets — NEVER commit
+data/
+data-test/
+*.db
+*.db-shm
+*.db-wal
+state.json
+api-key
+*.log
+.env
+.env.*
+
+# build artifacts
+bin/
+web/node_modules/
+web/.vite/
+web/tsconfig.tsbuildinfo
+
+# frontend build output IS committed (embedded by //go:embed)
+!web/dist/
+!web/dist/**
+
+# OS
+.DS_Store

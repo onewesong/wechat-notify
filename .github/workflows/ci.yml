@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+      - run: go vet ./...
+      - run: go test ./...
+      - run: go build -trimpath -o /tmp/wechat-notify ./cmd/server
+      - run: /tmp/wechat-notify --version
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: cd web && npm ci
+      - run: cd web && npm run build
+      # web/dist is committed for //go:embed; keep it in sync with the sources
+      - run: git diff --exit-code -- web/dist

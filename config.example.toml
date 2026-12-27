@@ -1,0 +1,21 @@
+# wechat-notify 配置示例
+#
+# 本程序不读取配置文件：所有选项通过命令行参数或同名环境变量提供，
+# 这里仅作为自部署时的参数速查表（复制成自己的 systemd/launchd 配置即可）。
+
+[server]
+# --admin-addr / ADMIN_ADDR ：管理后台，务必只绑定 loopback
+admin_addr = "127.0.0.1:9478"
+# --webhook-addr / WEBHOOK_ADDR ：对外 Webhook API
+webhook_addr = "127.0.0.1:9479"
+# --data / NOTIFY_DATA ：SQLite、登录缓存所在目录（权限 0700）
+data = "./data"
+# --admin-token / ADMIN_TOKEN ：可选，管理 API 独立令牌；留空表示由外层网关鉴权
+admin_token = ""
+
+[reverse_proxy_example]
+# 建议：管理后台域名挂 SSO/Access（仅本人），Webhook 域名不加任何 Access，
+# 由程序自身的 API Key 校验保护。两个域名分别反代到 admin_addr / webhook_addr。
+# 例如 Cloudflare Tunnel ingress：
+#   - hostname: wx.example.com       service: http://localhost:9478   # + Access policy
+#   - hostname: wx-hook.example.com  service: http://localhost:9479   # 公网，靠 key

@@ -1,0 +1,361 @@
+import { useCallback, useEffect, useState } from 'react'
+import {
+  api, post, patch, del, Unauthorized,
+  type APIKey, type Message, type Settings, type StatusResponse,
+} from './api'
+
+type Tab = 'status' | 'keys' | 'test' | 'messages' | 'settings'
+
+const TABS: { id: Tab; label: string; icon: string }[] = [
+  { id: 'status', label: '登录状态', icon: '◉' },
+  { id: 'keys', label: 'API Keys', icon: '⚿' },
+  { id: 'test', label: '测试推送', icon: '➤' },
+  { id: 'messages', label: '消息记录', icon: '☰' },
+  { id: 'settings', label: '设置', icon: '⚙' },
+]
+
+export default function App() {
+  const [tab, setTab] = useState<Tab>('status')
+  const [status, setStatus] = useState<StatusResponse | null>(null)
+  const [keys, setKeys] = useState<APIKey[]>([])
+  const [settings, setSettings] = useState<Settings | null>(null)
+  const [messages, setMessages] = useState<Message[]>([])
+  const [msgTotal, setMsgTotal] = useState(0)
+  const [error, setError] = useState('')
+  const [flash, setFlash] = useState('')
+  const [needToken, setNeedToken] = useState(false)
+  const [secret, setSecret] = useState('')
+  const [tokenInput, setTokenInput] = useState('')
+
+  const notify = (msg: string) => {
+    setFlash(msg)
+    window.setTimeout(() => setFlash(''), 3500)
+  }
+
+  const load = useCallback(async () => {
+    try {
+      const [s, k, st, m] = await Promise.all([
+        api<StatusResponse>('/api/status'),
+        api<{ ok: boolean; keys: APIKey[] }>('/api/keys'),
+        api<{ ok: boolean; settings: Settings }>('/api/settings'),
+        api<{ ok: boolean; messages: Message[]; total: number }>('/api/messages?limit=50'),
+      ])
+      setStatus(s); setKeys(k.keys); setSettings(st.settings)
+      setMessages(m.messages); setMsgTotal(m.total)
+      setNeedToken(false); setError('')
+    } catch (e) {
+      if (e instanceof Unauthorized) setNeedToken(true)
+      else setError(e instanceof Error ? e.message : String(e))
+    }
+  }, [])
+
+  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    const t = window.setInterval(() => { if (tab === 'status' || tab === 'messages') void load() }, 15000)
+    return () => window.clearInterval(t)
+  }, [load, tab])
+
+  if (needToken) {
+    return (
+      <div className="gate">
+        <div className="gate-card">
+          <h1>管理后台鉴权</h1>
+          <p>该服务启用了 ADMIN_TOKEN，请输入管理令牌。</p>
+          <input value={tokenInput} onChange={e => setTokenInput(e.target.value)}
+            placeholder="ADMIN_TOKEN" type="password" />
+          <button onClick={() => {
+            localStorage.setItem('wn_admin_token', tokenInput.trim())
+            void load()
+          }}>进入后台</button>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="app">
+      <aside className="sidebar">
+        <div className="brand"><span className="logo">微</span><div><b>WeChat Notify</b><small>微信通知网关</small></div></div>
+        <nav>
+          {TABS.map(t => (
+            <button key={t.id} className={tab === t.id ? 'active' : ''} onClick={() => setTab(t.id)}>
+              <span className="ico">{t.icon}</span>{t.label}
+            </button>
+          ))}
+        </nav>
+        <div className="side-foot">
+          <span className={status?.wechat.logged_in ? 'dot ok' : 'dot bad'} />
+          {status?.wechat.logged_in ? '微信通道已连接' : '等待扫码登录'}
+          <small>v{status?.version || '—'}</small>
+        </div>
+      </aside>
+
+      <main>
+        <header className="topbar">
+          <h1>{TABS.find(t => t.id === tab)?.label}</h1>
+          <button className="ghost" onClick={() => void load()}>↻ 刷新</button>
+        </header>
+        {error && <div className="alert">{error}</div>}
+        {flash && <div className="toast">{flash}</div>}
+
+        <div className="content">
+          {tab === 'status' && <StatusPanel status={status} onRefresh={load} notify={notify} />}
+          {tab === 'keys' && <KeysPanel keys={keys} settings={settings} onRefresh={load} notify={notify} onSecret={setSecret} />}
+          {tab === 'test' && <TestPanel keys={keys} notify={notify} onRefresh={load} />}
+          {tab === 'messages' && <MessagesPanel messages={messages} total={msgTotal} keys={keys} onRefresh={load} notify={notify} />}
+          {tab === 'settings' && <SettingsPanel settings={settings} onRefresh={load} notify={notify} />}
+        </div>
+      </main>
+
+      {secret && (
+        <div className="modal" onClick={() => setSecret('')}>
+          <div className="modal-card" onClick={e => e.stopPropagation()}>
+            <h2>新密钥（仅显示一次）</h2>
+            <p>请立即复制保存，关闭后无法再次查看明文。</p>
+            <code className="secret">{secret}</code>
+            <div className="row">
+              <button onClick={() => { void navigator.clipboard.writeText(secret); notify('已复制') }}>复制</button>
+              <button className="ghost" onClick={() => setSecret('')}>关闭</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function StatusPanel({ status, onRefresh, notify }: {
+  status: StatusResponse | null
+  onRefresh: () => Promise<void>
+  notify: (s: string) => void
+}) {
+  const w = status?.wechat
+  return (
+    <div className="grid">
+      <section className="card">
+        <h2>微信连接</h2>
+        <div className="kv">
+          <span>登录状态</span><b className={w?.logged_in ? 'good' : 'warn'}>{w?.logged_in ? '已登录' : '未登录'}</b>
+          <span>账号</span><b>{w?.account_id || '—'}</b>
+          <span>用户</span><b>{w?.user_id || '—'}</b>
+          <span>会话上下文</span><b>{w?.context_tokens ?? 0} 条</b>
+          <span>最近保活</span><b>{w?.last_updates && !w.last_updates.startsWith('0001') ? w.last_updates.replace('T', ' ').slice(0, 19) : '—'}</b>
+          <span>上次错误</span><b>{w?.last_error || '无'}</b>
+        </div>
+      </section>
+      <section className="card">
+        <h2>扫码登录</h2>
+        {w?.logged_in ? (
+          <div className="empty">微信通道已连接，无需扫码。<br />若会话超时，可点下方按钮重新生成二维码。</div>
+        ) : (
+          <img className="qr" src={`/login/qr.png?t=${Date.now()}`} alt="登录二维码" />
+        )}
+        <div className="row">
+          <button onClick={async () => {
+            await post('/api/login/refresh', {})
+            notify('已重新生成二维码，请稍候刷新')
+            window.setTimeout(() => void onRefresh(), 1200)
+          }}>重新生成二维码</button>
+          <button className="ghost" onClick={() => void onRefresh()}>刷新状态</button>
+        </div>
+        <p className="hint">二维码约 2 分钟过期，服务会自动换新；会话失效（errcode -14）时也会自动重新发起扫码。</p>
+      </section>
+      <section className="card wide">
+        <h2>调用方式</h2>
+        <p className="hint">兼容企业微信机器人 Webhook 格式，现有脚本只需更换域名与 key。</p>
+        <pre>{`curl -X POST 'https://<webhook-host>/cgi-bin/webhook/send?key=<API_KEY>' \\
+  -H 'Content-Type: application/json' \\
+  -d '{"msgtype":"text","text":{"content":"服务器告警：磁盘 90%"}}'`}</pre>
+        <p className="hint">响应：<code>{'{"errcode":0,"errmsg":"ok"}'}</code>；错误码 40001 无效 key、40003 参数错、45009 限流、50001 会话失效、50002 无会话上下文。</p>
+      </section>
+    </div>
+  )
+}
+
+function KeysPanel({ keys, settings, onRefresh, notify, onSecret }: {
+  keys: APIKey[]
+  settings: Settings | null
+  onRefresh: () => Promise<void>
+  notify: (s: string) => void
+  onSecret: (s: string) => void
+}) {
+  const [form, setForm] = useState({ name: '', prefix: '', note: '', rate_limit: 10, record: true })
+  const create = async () => {
+    try {
+      const r = await post<{ ok: boolean; secret: string }>('/api/keys', { ...form, rate_limit: Number(form.rate_limit) })
+      onSecret(r.secret)
+      setForm({ name: '', prefix: '', note: '', rate_limit: 10, record: true })
+      await onRefresh(); notify('API Key 已创建')
+    } catch (e) { notify(e instanceof Error ? e.message : '创建失败') }
+  }
+  const update = async (id: number, p: Partial<APIKey>) => {
+    await patch(`/api/keys/${id}`, p); await onRefresh(); notify('已保存')
+  }
+  return (
+    <div className="grid">
+      <section className="card wide">
+        <h2>新建 API Key</h2>
+        <div className="form">
+          <label>名称<input value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} placeholder="如：服务器告警" /></label>
+          <label>消息前缀<input value={form.prefix} onChange={e => setForm({ ...form, prefix: e.target.value })} placeholder="如：[告警] " /></label>
+          <label>限流（次/分钟）<input type="number" value={form.rate_limit} onChange={e => setForm({ ...form, rate_limit: Number(e.target.value) })} /></label>
+          <label>备注<input value={form.note} onChange={e => setForm({ ...form, note: e.target.value })} placeholder="可选" /></label>
+          <label className="check"><input type="checkbox" checked={form.record} onChange={e => setForm({ ...form, record: e.target.checked })} /> 记录该 Key 的消息</label>
+          <button onClick={() => void create()}>创建</button>
+        </div>
+        <p className="hint">默认限流 {settings?.default_rate_limit ?? 10} 次/分钟；前缀会自动拼在消息内容前（分隔符可在「设置」中配置）。</p>
+      </section>
+      <section className="card wide">
+        <h2>密钥列表（{keys.length}）</h2>
+        <div className="table-wrap">
+          <table>
+            <thead><tr><th>名称</th><th>Key</th><th>前缀</th><th>限流</th><th>记录</th><th>状态</th><th>最近使用</th><th>操作</th></tr></thead>
+            <tbody>
+              {keys.length === 0 && <tr><td colSpan={8} className="empty">暂无密钥，先在上方创建一个</td></tr>}
+              {keys.map(k => (
+                <tr key={k.id}>
+                  <td><b>{k.name}</b>{k.note && <small>{k.note}</small>}</td>
+                  <td><code>{k.key_hint}</code></td>
+                  <td><input className="inline" value={k.prefix} onChange={() => {}}
+                    onBlur={e => { if (e.target.value !== k.prefix) void update(k.id, { prefix: e.target.value }) }} /></td>
+                  <td>{k.rate_limit}/min</td>
+                  <td><input type="checkbox" checked={k.record} onChange={e => void update(k.id, { record: e.target.checked })} /></td>
+                  <td><button className={`pill ${k.enabled ? 'on' : ''}`} onClick={() => void update(k.id, { enabled: !k.enabled })}>{k.enabled ? '启用' : '停用'}</button></td>
+                  <td>{k.last_used_at || '—'}</td>
+                  <td className="ops">
+                    <button className="link" onClick={async () => {
+                      const r = await post<{ secret: string }>(`/api/keys/${k.id}/rotate`, {})
+                      onSecret(r.secret); await onRefresh(); notify('密钥已轮换，旧密钥立即失效')
+                    }}>轮换</button>
+                    <button className="link danger" onClick={async () => {
+                      if (!window.confirm(`删除「${k.name}」？使用该 Key 的调用将立即失效。`)) return
+                      await del(`/api/keys/${k.id}`); await onRefresh(); notify('已删除')
+                    }}>删除</button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  )
+}
+
+function TestPanel({ keys, notify, onRefresh }: {
+  keys: APIKey[]
+  notify: (s: string) => void
+  onRefresh: () => Promise<void>
+}) {
+  const [keyID, setKeyID] = useState<number>(0)
+  const [text, setText] = useState('')
+  const [result, setResult] = useState('')
+  useEffect(() => { if (!keyID && keys.length) setKeyID(keys[0].id) }, [keys, keyID])
+  const send = async () => {
+    try {
+      const r = await post<{ ok: boolean; errcode: number; errmsg: string; content: string }>('/api/test', { key_id: keyID, text })
+      setResult(`${r.ok ? '✅' : '❌'} errcode=${r.errcode} errmsg=${r.errmsg}\n最终内容：${r.content}`)
+      notify(r.ok ? '推送成功，请查看微信' : '推送失败，见结果')
+      await onRefresh()
+    } catch (e) { setResult(`❌ ${e instanceof Error ? e.message : '请求失败'}`) }
+  }
+  return (
+    <section className="card wide">
+      <h2>测试消息推送</h2>
+      <p className="hint">使用所选 Key 的前缀与配置，向当前微信会话发送一条文本消息。</p>
+      <div className="form">
+        <label>使用 Key<select value={keyID} onChange={e => setKeyID(Number(e.target.value))}>
+          {keys.map(k => <option key={k.id} value={k.id}>{k.name}（{k.key_hint}）</option>)}
+        </select></label>
+        <label className="full">消息内容<textarea rows={4} value={text} onChange={e => setText(e.target.value)} placeholder="你好，这是一条测试消息" /></label>
+        <button onClick={() => void send()} disabled={!keyID || !text.trim()}>发送测试消息</button>
+      </div>
+      {result && <pre className="result">{result}</pre>}
+    </section>
+  )
+}
+
+function MessagesPanel({ messages, total, keys, onRefresh, notify }: {
+  messages: Message[]
+  total: number
+  keys: APIKey[]
+  onRefresh: () => Promise<void>
+  notify: (s: string) => void
+}) {
+  const [filter, setFilter] = useState(0)
+  const shown = filter ? messages.filter(m => m.key_id === filter) : messages
+  return (
+    <section className="card wide">
+      <div className="row between">
+        <h2>消息记录（{total}）</h2>
+        <div className="row">
+          <select value={filter} onChange={e => setFilter(Number(e.target.value))}>
+            <option value={0}>全部 Key</option>
+            {keys.map(k => <option key={k.id} value={k.id}>{k.name}</option>)}
+          </select>
+          <button className="ghost" onClick={() => void onRefresh()}>刷新</button>
+          <button className="ghost danger" onClick={async () => {
+            if (!window.confirm('清空全部消息记录？')) return
+            await del('/api/messages'); await onRefresh(); notify('已清空')
+          }}>清空</button>
+        </div>
+      </div>
+      <div className="table-wrap">
+        <table>
+          <thead><tr><th>时间</th><th>Key</th><th>内容</th><th>结果</th><th>来源</th><th>耗时</th></tr></thead>
+          <tbody>
+            {shown.length === 0 && <tr><td colSpan={6} className="empty">暂无记录</td></tr>}
+            {shown.map(m => (
+              <tr key={m.id}>
+                <td className="nowrap">{m.created_at}</td>
+                <td>{m.key_name || `id=${m.key_id}`}</td>
+                <td className="content">{m.content}</td>
+                <td><span className={m.errcode === 0 ? 'good' : 'warn'}>{m.errcode === 0 ? '成功' : `失败 ${m.errcode}`}</span><small>{m.errmsg}</small></td>
+                <td>{m.source_ip}</td>
+                <td>{m.duration_ms}ms</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  )
+}
+
+function SettingsPanel({ settings, onRefresh, notify }: {
+  settings: Settings | null
+  onRefresh: () => Promise<void>
+  notify: (s: string) => void
+}) {
+  const [form, setForm] = useState<Settings | null>(settings)
+  useEffect(() => setForm(settings), [settings])
+  if (!form) return <div className="card">加载中…</div>
+  const save = async () => {
+    try {
+      await patch('/api/settings', form)
+      await onRefresh(); notify('设置已保存')
+    } catch (e) { notify(e instanceof Error ? e.message : '保存失败') }
+  }
+  return (
+    <div className="grid">
+      <section className="card wide">
+        <h2>消息记录与限流</h2>
+        <div className="form">
+          <label className="check"><input type="checkbox" checked={form.record_enabled} onChange={e => setForm({ ...form, record_enabled: e.target.checked })} /> 保留消息记录</label>
+          <label>记录上限（0 = 不保留）<input type="number" value={form.max_records} onChange={e => setForm({ ...form, max_records: Number(e.target.value) })} /></label>
+          <label>默认限流（次/分钟）<input type="number" value={form.default_rate_limit} onChange={e => setForm({ ...form, default_rate_limit: Number(e.target.value) })} /></label>
+          <label>前缀分隔符<input value={form.prefix_separator} onChange={e => setForm({ ...form, prefix_separator: e.target.value })} placeholder="留空直接拼接，可填空格或换行" /></label>
+          <label className="full">Webhook 公网地址（仅用于文档展示）<input value={form.webhook_public_url} onChange={e => setForm({ ...form, webhook_public_url: e.target.value })} placeholder="https://wx-hook.example.com" /></label>
+          <button onClick={() => void save()}>保存设置</button>
+        </div>
+        <p className="hint">写入新记录时按上限裁剪旧数据；单个 Key 还可在「API Keys」页关闭记录。限流按 Key 独立计算（每分钟窗口）。</p>
+      </section>
+      <section className="card wide">
+        <h2>调用示例</h2>
+        <pre>{`curl -X POST '${form.webhook_public_url || 'https://<webhook-host>'}/cgi-bin/webhook/send?key=<API_KEY>' \\
+  -H 'Content-Type: application/json' \\
+  -d '{"msgtype":"text","text":{"content":"Hello from wechat-notify"}}'`}</pre>
+      </section>
+    </div>
+  )
+}
