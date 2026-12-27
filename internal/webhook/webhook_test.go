@@ -1,6 +1,7 @@
 package webhook
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -28,5 +29,26 @@ func TestRenderContent(t *testing.T) {
 	got = renderContent("text", raw, k, st)
 	if got != "[RunWisp] "+raw {
 		t.Fatalf("text should never be rendered: %q", got)
+	}
+}
+
+func TestDefaultSettingsPassMarkdownThrough(t *testing.T) {
+	s, err := store.Open(filepath.Join(t.TempDir(), "notify.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	st, err := s.Settings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.MarkdownRender {
+		t.Fatal("default markdown_render should be false so WeChat renders natively")
+	}
+	st.PrefixSeparator = " "
+	raw := "## 告警\n\n**磁盘** 90%"
+	got := renderContent("markdown", raw, store.APIKey{Prefix: "[RunWisp]"}, st)
+	if got != "[RunWisp] "+raw {
+		t.Fatalf("default settings should pass markdown through: %q", got)
 	}
 }

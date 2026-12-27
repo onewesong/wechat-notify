@@ -24,4 +24,5 @@ mcp_allowed_origins = ""
 #   - hostname: wx-hook.example.com  service: http://localhost:9479   # 公网，靠 key
 
 # 管理后台设置（存于 data/notify.db 的 settings 表，通过 PATCH /api/settings 修改）
-# markdown_render = true  # 默认开启：msgtype=markdown 渲染为微信可读纯文本；关闭则按原文发送
+# markdown_render = false  # 默认关闭：markdown 原样发送，由微信客户端原生渲染加粗/代码/链接/列表/引用
+#                          # 开启则降级为纯文本排版（把 # 标题、表格等压成符号与缩进）

@@ -324,7 +324,9 @@ func (s *Store) TouchKey(id int64) {
 
 // Settings reads the current settings.
 func (s *Store) Settings() (Settings, error) {
-	out := Settings{MaxRecords: 200, DefaultRateLimit: 10, MarkdownRender: true}
+	// WeChat renders a Markdown subset natively (bold, inline code, links,
+	// lists, quotes, code blocks), so pass Markdown through by default.
+	out := Settings{MaxRecords: 200, DefaultRateLimit: 10, MarkdownRender: false}
 	rows, err := s.db.Query(`SELECT k,v FROM settings`)
 	if err != nil {
 		return out, err

@@ -1,9 +1,10 @@
-// Package markdown renders Markdown into plain text that reads well in WeChat.
+// Package markdown optionally renders Markdown into plain text.
 //
-// The WeChat iLink bot transport only accepts text_item (plain text); there is
-// no rich-text or markdown message type. Rather than leaking raw `#`, `**` and
-// link syntax into the chat, this renderer turns common Markdown constructs
-// into a clean, indentation- and symbol-based layout.
+// WeChat itself renders a Markdown subset natively (bold, inline code, links,
+// lists, quotes and code blocks), so raw text is the default. This renderer is
+// an opt-in fallback for cases where headings, tables or other block syntax
+// should be flattened into symbols and indentation instead of showing raw `#`
+// or `|` markers.
 package markdown
 
 import (
