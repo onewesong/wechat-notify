@@ -250,12 +250,13 @@ function TestPanel({ keys, notify, onRefresh }: {
   onRefresh: () => Promise<void>
 }) {
   const [keyID, setKeyID] = useState<number>(0)
+  const [msgtype, setMsgtype] = useState<'text' | 'markdown'>('text')
   const [text, setText] = useState('')
   const [result, setResult] = useState('')
   useEffect(() => { if (!keyID && keys.length) setKeyID(keys[0].id) }, [keys, keyID])
   const send = async () => {
     try {
-      const r = await post<{ ok: boolean; errcode: number; errmsg: string; content: string }>('/api/test', { key_id: keyID, text })
+      const r = await post<{ ok: boolean; errcode: number; errmsg: string; content: string }>('/api/test', { key_id: keyID, text, msgtype })
       setResult(`${r.ok ? '✅' : '❌'} errcode=${r.errcode} errmsg=${r.errmsg}\n最终内容：${r.content}`)
       notify(r.ok ? '推送成功，请查看微信' : '推送失败，见结果')
       await onRefresh()
@@ -264,12 +265,16 @@ function TestPanel({ keys, notify, onRefresh }: {
   return (
     <section className="card wide">
       <h2>测试消息推送</h2>
-      <p className="hint">使用所选 Key 的前缀与配置，向当前微信会话发送一条文本消息。</p>
+      <p className="hint">使用所选 Key 的前缀与配置向当前微信会话发送消息；选择 Markdown 会按设置渲染成微信可读的纯文本。</p>
       <div className="form">
         <label>使用 Key<select value={keyID} onChange={e => setKeyID(Number(e.target.value))}>
           {keys.map(k => <option key={k.id} value={k.id}>{k.name}（{k.key_hint}）</option>)}
         </select></label>
-        <label className="full">消息内容<textarea rows={4} value={text} onChange={e => setText(e.target.value)} placeholder="你好，这是一条测试消息" /></label>
+        <label>消息格式<select value={msgtype} onChange={e => setMsgtype(e.target.value as 'text' | 'markdown')}>
+          <option value="text">text（原样）</option>
+          <option value="markdown">markdown（渲染排版）</option>
+        </select></label>
+        <label className="full">消息内容<textarea rows={4} value={text} onChange={e => setText(e.target.value)} placeholder={msgtype === 'markdown' ? '## 服务告警\n\n- **磁盘** 使用率 90%\n- [查看详情](https://example.com)' : '你好，这是一条测试消息'} /></label>
         <button onClick={() => void send()} disabled={!keyID || !text.trim()}>发送测试消息</button>
       </div>
       {result && <pre className="result">{result}</pre>}
@@ -318,7 +323,7 @@ function McpPanel({ settings, notify }: {
       </section>
       <section className="card wide">
         <h2>能力与边界</h2>
-        <p>工具 <code>send_wechat_message</code> 参数：<code>content</code>（必填）、<code>msgtype</code>（text / markdown，默认 text）。内部只转发到 <code>/cgi-bin/webhook/send</code>，返回企微风格 <code>{'{"errcode":0,"errmsg":"ok"}'}</code>。</p>
+        <p>工具 <code>send_wechat_message</code> 参数：<code>content</code>（必填）、<code>msgtype</code>（text / markdown，默认 text；markdown 按设置渲染成微信可读排版）。内部只转发到 <code>/cgi-bin/webhook/send</code>，返回企微风格 <code>{'{"errcode":0,"errmsg":"ok"}'}</code>。</p>
         <p className="hint">不提供 resources / prompts / logging，也不暴露任何管理 API（密钥增删、消息记录、设置修改均不可通过 MCP 调用）。</p>
         <pre>{listTools}</pre>
       </section>
@@ -397,15 +402,21 @@ function SettingsPanel({ settings, onRefresh, notify }: {
           <label>默认限流（次/分钟）<input type="number" value={form.default_rate_limit} onChange={e => setForm({ ...form, default_rate_limit: Number(e.target.value) })} /></label>
           <label>前缀分隔符<input value={form.prefix_separator} onChange={e => setForm({ ...form, prefix_separator: e.target.value })} placeholder="留空直接拼接，可填空格或换行" /></label>
           <label className="full">Webhook 公网地址（仅用于文档展示）<input value={form.webhook_public_url} onChange={e => setForm({ ...form, webhook_public_url: e.target.value })} placeholder="https://wx-hook.example.com" /></label>
+          <label className="check full"><input type="checkbox" checked={form.markdown_render} onChange={e => setForm({ ...form, markdown_render: e.target.checked })} /> 将 Markdown 渲染为微信可读的纯文本（关闭则按原文发送）</label>
           <button onClick={() => void save()}>保存设置</button>
         </div>
-        <p className="hint">写入新记录时按上限裁剪旧数据；单个 Key 还可在「API Keys」页关闭记录。限流按 Key 独立计算（每分钟窗口）。</p>
+        <p className="hint">写入新记录时按上限裁剪旧数据；单个 Key 还可在「API Keys」页关闭记录。限流按 Key 独立计算（每分钟窗口）。微信 iLink 通道只支持纯文本，不支持富文本渲染。</p>
       </section>
       <section className="card wide">
         <h2>调用示例</h2>
         <pre>{`curl -X POST '${form.webhook_public_url || 'https://<webhook-host>'}/cgi-bin/webhook/send?key=<API_KEY>' \\
   -H 'Content-Type: application/json' \\
-  -d '{"msgtype":"text","text":{"content":"Hello from wechat-notify"}}'`}</pre>
+  -d '{"msgtype":"text","text":{"content":"Hello from wechat-notify"}}'
+
+# Markdown（标题/加粗/列表/代码块/表格/链接会转成微信可读排版）
+curl -X POST '${form.webhook_public_url || 'https://<webhook-host>'}/cgi-bin/webhook/send?key=<API_KEY>' \\
+  -H 'Content-Type: application/json' \\
+  -d '{"msgtype":"markdown","markdown":{"content":"## 服务告警\\n\\n- **磁盘** 90%"}}'`}</pre>
       </section>
     </div>
   )

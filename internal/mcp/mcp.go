@@ -40,7 +40,7 @@ var tool = map[string]any{
 	"title": "发送微信通知",
 	"description": "Send one notification to WeChat using the WeCom-compatible webhook. " +
 		"The authenticated API key determines the message prefix, rate limit and whether the delivery is recorded. " +
-		"Only text and markdown (sent as plain text) are supported.",
+		"Only text and markdown are supported; markdown is rendered into WeChat-readable plain text when enabled in settings.",
 	"inputSchema": map[string]any{
 		"type": "object",
 		"properties": map[string]any{
@@ -52,7 +52,7 @@ var tool = map[string]any{
 				"type":        "string",
 				"enum":        []string{"text", "markdown"},
 				"default":     "text",
-				"description": "WeCom webhook msgtype; markdown is delivered as plain text.",
+				"description": "WeCom webhook msgtype; markdown is rendered into clean plain text for WeChat.",
 			},
 		},
 		"required":             []string{"content"},

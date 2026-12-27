@@ -30,6 +30,7 @@ export type Settings = {
   default_rate_limit: number
   prefix_separator: string
   webhook_public_url: string
+  markdown_render: boolean
 }
 
 export type Message = {

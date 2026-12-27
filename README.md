@@ -39,12 +39,13 @@
                                    webhook send handler
         └──────────── 同一个 Go 进程 ────────────┘
           ├─ internal/ilink   登录 / 保活 / sendmessage
+          ├─ internal/markdown Markdown → 微信可读纯文本
           ├─ internal/store   SQLite: keys / messages / settings
           ├─ data/state.json  微信登录缓存（600）
           └─ data/notify.db   业务数据
 ```
 
-目录：`cmd/server`（入口）、`internal/{ilink,store,admin,webhook,mcp}`、`web/`（Vite + React + TS 前端源码）、`web/dist`（构建产物，已入库供 embed）、根 `embed.go`。
+目录：`cmd/server`（入口）、`internal/{ilink,markdown,store,admin,webhook,mcp}`、`web/`（Vite + React + TS 前端源码）、`web/dist`（构建产物，已入库供 embed）、根 `embed.go`。
 
 ## 安装
 
@@ -99,7 +100,19 @@ curl -X POST 'http://127.0.0.1:9479/cgi-bin/webhook/send?key=<API_KEY>' \
 | msgtype | 请求体 | 说明 |
 |---|---|---|
 | `text` | `{"msgtype":"text","text":{"content":"..."}}` | 文本，前缀注入到 content 前 |
-| `markdown` | `{"msgtype":"markdown","markdown":{"content":"..."}}` | 按文本发送（iLink 通道只支持纯文本） |
+| `markdown` | `{"msgtype":"markdown","markdown":{"content":"..."}}` | 服务端渲染成微信可读纯文本后发送（后台 `markdown_render` 可关闭，关闭则按原文发送） |
+
+### Markdown 支持说明
+
+微信 iLink 机器人通道只有 `text_item`（纯文本），**不支持富文本/Markdown 渲染**；企微机器人里的 `**加粗**`、`# 标题` 在微信里会原样显示成符号。因此 `msgtype=markdown` 会先由 `internal/markdown` 转成适合手机阅读的排版再发送：
+
+- 标题 → 去掉 `#`，前后留空行，一/二级标题加 `▍` 前缀
+- 加粗 / 删除线 / 行内代码 → 去掉标记保留内容；中文 `*斜体*` 与 `snake_case_name` 等不会被误删
+- 无序列表 → `• `，任务列表 → `☑` / `☐`，有序列表保持编号
+- 引用 → `▎ `，分隔线 → `────────`，代码块 → `代码（语言）` + 缩进内容
+- 链接 `[文字](url)` → `文字 (url)`，图片 `![说明](url)` → `[图片: 说明] url`
+- GFM 表格 → 按列宽对齐的纯文本表格
+- `msgtype=text` 永远原样透传，不做任何渲染；前缀在渲染之后注入
 
 响应恒为 HTTP 200 + `{"errcode":0,"errmsg":"ok"}`（与企业微信机器人一致，便于脚本判断 errcode）：
 
@@ -141,7 +154,7 @@ curl -X POST 'http://127.0.0.1:9479/cgi-bin/webhook/send?key=<API_KEY>' \
 | 参数 | 类型 | 说明 |
 |---|---|---|
 | `content` | string（必填） | 消息内容，服务端按 Key 配置注入前缀 |
-| `msgtype` | `text` / `markdown` | 默认 `text`；iLink 只支持纯文本，markdown 按文本发送 |
+| `msgtype` | `text` / `markdown` | 默认 `text`；markdown 经 `markdown_render` 渲染为微信可读排版 |
 
 返回 `content[0].text` 与 `structuredContent` 均为 `{"errcode":0,"errmsg":"ok"}`；非 0 时 `isError: true`。未知工具、空 content、非法 msgtype 返回 `-32602`。
 
@@ -159,7 +172,7 @@ curl -s -X POST 'https://wx-hook.example.com/mcp' \
 
 `GET /api/status`、`GET/POST /api/keys`、`PATCH|DELETE /api/keys/{id}`、`POST /api/keys/{id}/rotate`、`POST /api/test`、`GET|DELETE /api/messages`、`GET|PATCH /api/settings`、`POST /api/login/refresh`、`GET /login/qr.png`。
 
-设置项：`record_enabled`（是否记录）、`max_records`（保留上限，0 = 不保留）、`default_rate_limit`、`prefix_separator`（前缀与内容之间的分隔符）、`webhook_public_url`（仅用于后台展示调用示例）。
+设置项：`record_enabled`（是否记录）、`max_records`（保留上限，0 = 不保留）、`default_rate_limit`、`prefix_separator`（前缀与内容之间的分隔符）、`webhook_public_url`（仅用于后台展示调用示例）、`markdown_render`（默认开启，是否把 `msgtype=markdown` 渲染为微信可读纯文本）。「测试推送」页可选 `text` / `markdown` 并查看最终发出的内容。
 
 ## 配置参数
 

@@ -50,6 +50,7 @@ type Settings struct {
 	DefaultRateLimit int    `json:"default_rate_limit"`
 	PrefixSeparator  string `json:"prefix_separator"`
 	WebhookPublicURL string `json:"webhook_public_url"`
+	MarkdownRender   bool   `json:"markdown_render"`
 }
 
 // Message is one webhook delivery attempt.
@@ -323,7 +324,7 @@ func (s *Store) TouchKey(id int64) {
 
 // Settings reads the current settings.
 func (s *Store) Settings() (Settings, error) {
-	out := Settings{MaxRecords: 200, DefaultRateLimit: 10}
+	out := Settings{MaxRecords: 200, DefaultRateLimit: 10, MarkdownRender: true}
 	rows, err := s.db.Query(`SELECT k,v FROM settings`)
 	if err != nil {
 		return out, err
@@ -345,6 +346,8 @@ func (s *Store) Settings() (Settings, error) {
 			out.PrefixSeparator = v
 		case "webhook_public_url":
 			out.WebhookPublicURL = v
+		case "markdown_render":
+			out.MarkdownRender = v != "0"
 		}
 	}
 	return out, rows.Err()
@@ -359,12 +362,17 @@ func (s *Store) SaveSettings(st Settings) error {
 	if st.RecordEnabled {
 		enabled = "1"
 	}
+	mdRender := "0"
+	if st.MarkdownRender {
+		mdRender = "1"
+	}
 	vals := map[string]string{
 		"record_enabled":     enabled,
 		"max_records":        fmt.Sprint(st.MaxRecords),
 		"default_rate_limit": fmt.Sprint(st.DefaultRateLimit),
 		"prefix_separator":   st.PrefixSeparator,
 		"webhook_public_url": st.WebhookPublicURL,
+		"markdown_render":    mdRender,
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

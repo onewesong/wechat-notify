@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"wechat-notify/internal/ilink"
+	"wechat-notify/internal/markdown"
 	"wechat-notify/internal/store"
 )
 
@@ -115,6 +116,18 @@ func (h *Handler) Handler() http.Handler {
 	return mux
 }
 
+// renderContent applies markdown rendering (when enabled) and the key prefix.
+func renderContent(msgType, content string, k store.APIKey, st store.Settings) string {
+	final := content
+	if msgType == "markdown" && st.MarkdownRender {
+		final = markdown.Render(final)
+	}
+	if k.Prefix != "" {
+		final = k.Prefix + st.PrefixSeparator + final
+	}
+	return final
+}
+
 func (h *Handler) send(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 	plain := PresentedKey(r)
@@ -167,10 +180,7 @@ func (h *Handler) send(w http.ResponseWriter, r *http.Request) {
 		write(w, codeUpstream, "settings unavailable")
 		return
 	}
-	final := content
-	if k.Prefix != "" {
-		final = k.Prefix + st.PrefixSeparator + content
-	}
+	final := renderContent(msgType, content, k, st)
 
 	h.st.TouchKey(k.ID)
 	code, msg := h.il.Send(final)

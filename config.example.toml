@@ -22,3 +22,6 @@ mcp_allowed_origins = ""
 # 例如 Cloudflare Tunnel ingress：
 #   - hostname: wx.example.com       service: http://localhost:9478   # + Access policy
 #   - hostname: wx-hook.example.com  service: http://localhost:9479   # 公网，靠 key
+
+# 管理后台设置（存于 data/notify.db 的 settings 表，通过 PATCH /api/settings 修改）
+# markdown_render = true  # 默认开启：msgtype=markdown 渲染为微信可读纯文本；关闭则按原文发送

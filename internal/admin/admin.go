@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"wechat-notify/internal/ilink"
+	"wechat-notify/internal/markdown"
 	"wechat-notify/internal/store"
 )
 
@@ -215,11 +216,19 @@ func (h *Handler) Handler() http.Handler {
 
 	mux.HandleFunc("POST /api/test", h.api(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			KeyID int64  `json:"key_id"`
-			Text  string `json:"text"`
+			KeyID   int64  `json:"key_id"`
+			Text    string `json:"text"`
+			MsgType string `json:"msgtype"`
 		}
 		if err := decode(r, &req); err != nil || strings.TrimSpace(req.Text) == "" {
 			fail(w, 400, "需要 key_id 与 text")
+			return
+		}
+		if req.MsgType == "" {
+			req.MsgType = "text"
+		}
+		if req.MsgType != "text" && req.MsgType != "markdown" {
+			fail(w, 400, "msgtype 只能是 text 或 markdown")
 			return
 		}
 		keys, err := h.st.Keys()
@@ -240,14 +249,17 @@ func (h *Handler) Handler() http.Handler {
 		}
 		st, _ := h.st.Settings()
 		final := req.Text
+		if req.MsgType == "markdown" && st.MarkdownRender {
+			final = markdown.Render(final)
+		}
 		if k.Prefix != "" {
-			final = k.Prefix + st.PrefixSeparator + req.Text
+			final = k.Prefix + st.PrefixSeparator + final
 		}
 		started := time.Now()
 		code, msg := h.il.Send(final)
 		if k.Record {
 			_ = h.st.AddMessage(store.Message{
-				KeyID: k.ID, KeyName: k.Name, MsgType: "text", Content: final,
+				KeyID: k.ID, KeyName: k.Name, MsgType: req.MsgType, Content: final,
 				SourceIP: "admin-test", ErrCode: code, ErrMsg: msg,
 				DurationMS: time.Since(started).Milliseconds(),
 			})
