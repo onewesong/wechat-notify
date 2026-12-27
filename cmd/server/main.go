@@ -14,6 +14,7 @@ import (
 	notify "wechat-notify"
 	"wechat-notify/internal/admin"
 	"wechat-notify/internal/ilink"
+	"wechat-notify/internal/mcp"
 	"wechat-notify/internal/store"
 	"wechat-notify/internal/webhook"
 )
@@ -76,8 +77,22 @@ func main() {
 		Addr: *adminAddr, Handler: admin.New(st, il, fsys, *adminToken, version).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	// MCP shares the Webhook listener. It is mounted in front of the webhook
+	// mux and dispatches its only tool to that same mux in-process.
+	hookHandler := webhook.New(st, il).Handler()
+	var extraOrigins []string
+	for _, o := range strings.Split(env("MCP_ALLOWED_ORIGINS", ""), ",") {
+		if o = strings.TrimSpace(o); o != "" {
+			extraOrigins = append(extraOrigins, o)
+		}
+	}
+	mcpHandler := mcp.New(st, hookHandler, version, extraOrigins)
+	outer := http.NewServeMux()
+	outer.Handle("/mcp", mcpHandler)
+	outer.Handle("/mcp/", mcpHandler)
+	outer.Handle("/", hookHandler)
 	hookSrv := &http.Server{
-		Addr: *hookAddr, Handler: webhook.New(st, il).Handler(),
+		Addr: *hookAddr, Handler: outer,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -88,6 +103,7 @@ func main() {
 	}()
 	go func() {
 		log.Printf("Webhook API http://%s/cgi-bin/webhook/send?key=...（企业微信格式）", *hookAddr)
+		log.Printf("MCP 端点 http://%s/mcp（Streamable HTTP，仅 %s，复用同一 API Key）", *hookAddr, "send_wechat_message")
 		errCh <- hookSrv.ListenAndServe()
 	}()
 	if err := <-errCh; err != nil && !errors.Is(err, http.ErrServerClosed) {

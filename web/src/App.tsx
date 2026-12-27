@@ -4,12 +4,13 @@ import {
   type APIKey, type Message, type Settings, type StatusResponse,
 } from './api'
 
-type Tab = 'status' | 'keys' | 'test' | 'messages' | 'settings'
+type Tab = 'status' | 'keys' | 'test' | 'mcp' | 'messages' | 'settings'
 
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'status', label: '登录状态', icon: '◉' },
   { id: 'keys', label: 'API Keys', icon: '⚿' },
   { id: 'test', label: '测试推送', icon: '➤' },
+  { id: 'mcp', label: 'MCP 接入', icon: '⌘' },
   { id: 'messages', label: '消息记录', icon: '☰' },
   { id: 'settings', label: '设置', icon: '⚙' },
 ]
@@ -102,6 +103,7 @@ export default function App() {
           {tab === 'status' && <StatusPanel status={status} onRefresh={load} notify={notify} />}
           {tab === 'keys' && <KeysPanel keys={keys} settings={settings} onRefresh={load} notify={notify} onSecret={setSecret} />}
           {tab === 'test' && <TestPanel keys={keys} notify={notify} onRefresh={load} />}
+          {tab === 'mcp' && <McpPanel settings={settings} notify={notify} />}
           {tab === 'messages' && <MessagesPanel messages={messages} total={msgTotal} keys={keys} onRefresh={load} notify={notify} />}
           {tab === 'settings' && <SettingsPanel settings={settings} onRefresh={load} notify={notify} />}
         </div>
@@ -272,6 +274,55 @@ function TestPanel({ keys, notify, onRefresh }: {
       </div>
       {result && <pre className="result">{result}</pre>}
     </section>
+  )
+}
+
+function McpPanel({ settings, notify }: {
+  settings: Settings | null
+  notify: (s: string) => void
+}) {
+  const base = (settings?.webhook_public_url || 'https://<webhook-host>').replace(/\/$/, '')
+  const config = `{
+  "mcpServers": {
+    "wechat-notify": {
+      "url": "${base}/mcp",
+      "headers": { "Authorization": "Bearer <API_KEY>" }
+    }
+  }
+}`
+  const listTools = `curl -s -X POST '${base}/mcp' \\
+  -H 'Content-Type: application/json' \\
+  -H 'Accept: application/json, text/event-stream' \\
+  -H 'Authorization: Bearer <API_KEY>' \\
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'`
+  return (
+    <div className="grid">
+      <section className="card wide">
+        <h2>Streamable HTTP 端点</h2>
+        <div className="kv">
+          <span>MCP 端点</span><b><code>{base}/mcp</code></b>
+          <span>传输协议</span><b>Streamable HTTP（无状态 JSON，不支持 SSE 流）</b>
+          <span>协议版本</span><b>2025-06-18 / 2025-03-26</b>
+          <span>鉴权方式</span><b>与 Webhook 相同的 API Key（Bearer / X-API-Key / ?key=）</b>
+          <span>唯一工具</span><b><code>send_wechat_message</code></b>
+        </div>
+        <p className="hint">MCP 与 Webhook 共用 9479 端口。所有请求（含 initialize、tools/list）都必须携带有效且启用的 API Key；该 Key 决定消息前缀、限流与是否记录，等于把 MCP 会话绑定到同一身份。</p>
+      </section>
+      <section className="card wide">
+        <h2>客户端配置</h2>
+        <pre>{config}</pre>
+        <div className="row">
+          <button onClick={() => { void navigator.clipboard.writeText(config); notify('已复制 MCP 配置') }}>复制配置</button>
+        </div>
+        <p className="hint">也可用 <code>https://…/mcp?key=&lt;API_KEY&gt;</code> 或 <code>X-API-Key</code> 传 Key。浏览器类客户端需在 <code>MCP_ALLOWED_ORIGINS</code> 中登记 Origin。</p>
+      </section>
+      <section className="card wide">
+        <h2>能力与边界</h2>
+        <p>工具 <code>send_wechat_message</code> 参数：<code>content</code>（必填）、<code>msgtype</code>（text / markdown，默认 text）。内部只转发到 <code>/cgi-bin/webhook/send</code>，返回企微风格 <code>{'{"errcode":0,"errmsg":"ok"}'}</code>。</p>
+        <p className="hint">不提供 resources / prompts / logging，也不暴露任何管理 API（密钥增删、消息记录、设置修改均不可通过 MCP 调用）。</p>
+        <pre>{listTools}</pre>
+      </section>
+    </div>
   )
 }
 

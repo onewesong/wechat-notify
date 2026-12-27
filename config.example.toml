@@ -12,6 +12,9 @@ webhook_addr = "127.0.0.1:9479"
 data = "./data"
 # --admin-token / ADMIN_TOKEN ：可选，管理 API 独立令牌；留空表示由外层网关鉴权
 admin_token = ""
+# MCP_ALLOWED_ORIGINS ：额外允许的 MCP Origin（逗号分隔），默认允许 localhost/127.0.0.1
+# MCP 端点固定为 webhook_addr 上的 /mcp，使用与 Webhook 相同的 API Key，无独立开关
+mcp_allowed_origins = ""
 
 [reverse_proxy_example]
 # 建议：管理后台域名挂 SSO/Access（仅本人），Webhook 域名不加任何 Access，

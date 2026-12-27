@@ -79,7 +79,9 @@ func (h *Handler) allow(k store.APIKey) bool {
 	return true
 }
 
-func presentedKey(r *http.Request) string {
+// PresentedKey extracts the API key from the same three sources the webhook
+// accepts, so other frontends (e.g. MCP) bind to the identical identity.
+func PresentedKey(r *http.Request) string {
 	if k := r.URL.Query().Get("key"); k != "" {
 		return k
 	}
@@ -89,7 +91,8 @@ func presentedKey(r *http.Request) string {
 	return strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 }
 
-func clientIP(r *http.Request) string {
+// ClientIP returns the caller IP, honouring the Cloudflare tunnel header.
+func ClientIP(r *http.Request) string {
 	if ip := r.Header.Get("CF-Connecting-IP"); ip != "" {
 		return ip
 	}
@@ -114,7 +117,7 @@ func (h *Handler) Handler() http.Handler {
 
 func (h *Handler) send(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
-	plain := presentedKey(r)
+	plain := PresentedKey(r)
 	if plain == "" {
 		write(w, codeBadKey, "missing api key (use ?key= or X-API-Key)")
 		return
@@ -187,7 +190,7 @@ func (h *Handler) send(w http.ResponseWriter, r *http.Request) {
 	if k.Record {
 		_ = h.st.AddMessage(store.Message{
 			KeyID: k.ID, KeyName: k.Name, MsgType: msgType, Content: final,
-			SourceIP: clientIP(r), ErrCode: outCode, ErrMsg: outMsg,
+			SourceIP: ClientIP(r), ErrCode: outCode, ErrMsg: outMsg,
 			DurationMS: time.Since(started).Milliseconds(),
 		})
 	}

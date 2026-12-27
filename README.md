@@ -11,6 +11,7 @@
 - **多 API Key**：创建、停用、轮换、删除；只存 SHA-256 摘要，明文仅创建时显示一次
 - **每 Key 消息前缀**：如 `[告警] `，服务端注入，调用方零改动；可配分隔符
 - **企微 Webhook 兼容**：`POST /cgi-bin/webhook/send?key=...` + `{"msgtype":"text","text":{"content":"..."}}`，现有脚本换个域名即可复用
+- **MCP 接入**：Webhook 端口上的 `/mcp`（Streamable HTTP），只暴露 `send_wechat_message` 一个工具，内部转发到同一个 Webhook API；用**同一把 API Key** 鉴权并绑定身份（前缀、限流、记录完全一致）
 - **消息记录可选**：全局开关 + 每 Key 开关 + 保留条数上限，写入时自动裁剪
 - **Web 测试推送**：后台选 Key 填内容直接发，实时看微信返回的 errcode
 - **扫码登录 + 会话保活**：无缓存登录态时自动生成二维码（终端 ASCII / PNG / 后台页面），`getupdates` 长轮询刷新 `context_token`，会话超时自动重新扫码
@@ -20,13 +21,17 @@
 ```
  调用方 ──► Webhook 域名（公网，仅靠 API Key 鉴权）
                 POST /cgi-bin/webhook/send?key=...
+                POST /mcp   （MCP Streamable HTTP，同一把 key）
                         │ 反向代理 / Tunnel
  管理员 ──► Admin 域名（SSO / Access 仅本人）
                         │
         ┌───────────────┴────────────────┐
         ▼                                ▼
   Admin : 127.0.0.1:9478         Webhook : 127.0.0.1:9479
-  go:embed 前端 + /api/*          仅 webhook 路由
+  go:embed 前端 + /api/*          /cgi-bin/webhook/send + /mcp
+                                        │ 进程内转发
+                                        ▼
+                                   webhook send handler
         └──────────── 同一个 Go 进程 ────────────┘
           ├─ internal/ilink   登录 / 保活 / sendmessage
           ├─ internal/store   SQLite: keys / messages / settings
@@ -34,7 +39,7 @@
           └─ data/notify.db   业务数据
 ```
 
-目录：`cmd/server`（入口）、`internal/{ilink,store,admin,webhook}`、`web/`（Vite + React + TS 前端源码）、`web/dist`（构建产物，已入库供 embed）、根 `embed.go`。
+目录：`cmd/server`（入口）、`internal/{ilink,store,admin,webhook,mcp}`、`web/`（Vite + React + TS 前端源码）、`web/dist`（构建产物，已入库供 embed）、根 `embed.go`。
 
 ## 快速开始
 
@@ -80,6 +85,46 @@ curl -X POST 'http://127.0.0.1:9479/cgi-bin/webhook/send?key=<API_KEY>' \
 
 每个 Key 独立限流（默认 10 次/分钟，可在后台改）。
 
+## MCP 接入（Streamable HTTP）
+
+端点 `POST /mcp` 与 Webhook 共用同一个 listener（默认 `127.0.0.1:9479`），无需额外端口或 Access 配置。实现是**无状态**的 Streamable HTTP：每个请求返回单个 JSON-RPC 对象（`application/json`），不提供独立 SSE 流（GET 返回 405），不支持会话，`Mcp-Session-Id` 会被忽略。协议版本支持 `2025-06-18` 与 `2025-03-26`。
+
+**鉴权与身份绑定**：所有 MCP 请求（包括 `initialize` 和 `tools/list`）都必须携带有效且启用的 API Key，取值方式与 Webhook 完全相同 —— `?key=`、`X-API-Key` 或 `Authorization: Bearer`。服务端解析出同一条 `api_keys` 记录作为身份；工具调用在进程内构造企微格式请求体，带上这把 key 交给 `/cgi-bin/webhook/send` 处理，因此**前缀注入、每分钟限流、消息记录与来源 IP、错误码全部与直接调 Webhook 一致**。无效 key 返回 HTTP 401 + JSON-RPC `-32001`。
+
+客户端配置示例（如 `~/.workbuddy/mcp.json`、Claude Desktop、Cursor 等支持 `url` + `headers` 的客户端）：
+
+```json
+{
+  "mcpServers": {
+    "wechat-notify": {
+      "url": "https://wx-hook.example.com/mcp",
+      "headers": { "Authorization": "Bearer <API_KEY>" }
+    }
+  }
+}
+```
+
+可用方法：`initialize`、`notifications/initialized`（返回 202 空体）、`ping`、`tools/list`、`tools/call`。`initialize` 的 `instructions` 会回显当前 Key 的名称与 id；`capabilities` 只声明 `tools`（无 `resources` / `prompts` / `logging`），其它方法一律返回 `-32601 Method not found`。
+
+唯一工具 `send_wechat_message`：
+
+| 参数 | 类型 | 说明 |
+|---|---|---|
+| `content` | string（必填） | 消息内容，服务端按 Key 配置注入前缀 |
+| `msgtype` | `text` / `markdown` | 默认 `text`；iLink 只支持纯文本，markdown 按文本发送 |
+
+返回 `content[0].text` 与 `structuredContent` 均为 `{"errcode":0,"errmsg":"ok"}`；非 0 时 `isError: true`。未知工具、空 content、非法 msgtype 返回 `-32602`。
+
+```bash
+curl -s -X POST 'https://wx-hook.example.com/mcp' \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -H 'Authorization: Bearer <API_KEY>' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send_wechat_message","arguments":{"content":"来自 MCP 的通知"}}}'
+```
+
+**能力边界**：MCP 层不持有管理后台的 handler，也不直接调用密钥管理/设置/历史接口，`tools/call` 只会以固定路径 `/cgi-bin/webhook/send` 调用 Webhook mux；`resources/*`、`prompts/*`、`logging/*` 与任何 `/api/*` 都不可达。为防 DNS rebinding，带 `Origin` 的请求默认只允许 localhost/127.0.0.1，其它来源需通过 `MCP_ALLOWED_ORIGINS`（逗号分隔）显式登记。若经 Cloudflare 接入，客户端需带正常的 `User-Agent`（实测无 UA/默认 urllib UA 会被 WAF 以 Error 1010 拦截，设置自定义 UA 后正常）。
+
 ## 管理后台
 
 `GET /api/status`、`GET/POST /api/keys`、`PATCH|DELETE /api/keys/{id}`、`POST /api/keys/{id}/rotate`、`POST /api/test`、`GET|DELETE /api/messages`、`GET|PATCH /api/settings`、`POST /api/login/refresh`、`GET /login/qr.png`。
@@ -94,6 +139,7 @@ curl -X POST 'http://127.0.0.1:9479/cgi-bin/webhook/send?key=<API_KEY>' \
 | `--webhook-addr` | `WEBHOOK_ADDR` | `127.0.0.1:9479` | Webhook API |
 | `--data` | `NOTIFY_DATA` | `./data` | 数据目录（建议 0700） |
 | `--admin-token` | `ADMIN_TOKEN` | 空 | 可选管理令牌；空时由外层网关鉴权 |
+| — | `MCP_ALLOWED_ORIGINS` | 空 | 额外允许的 MCP `Origin`（逗号分隔）；默认已允许 localhost/127.0.0.1 |
 
 例：`ADMIN_ADDR=127.0.0.1:9480 WEBHOOK_ADDR=127.0.0.1:9481 ./bin/wechat-notify --data /srv/wn/data`
 
@@ -106,10 +152,11 @@ ingress:
   - hostname: wx.example.com
     service: http://localhost:9478      # Access policy: owner only
   - hostname: wx-hook.example.com
-    service: http://localhost:9479      # 公网，程序内校验 key
+    service: http://localhost:9479      # 公网，程序内校验 key；/mcp 同端口
 ```
 
 - Admin 只绑 `127.0.0.1`；无 Access 的自部署可设 `ADMIN_TOKEN`，前端会提示输入令牌
+- `/mcp` 与 Webhook 共用域名与同一把 API Key，不要给它挂 Access（会破坏 MCP 客户端的 Bearer 鉴权），也不要用管理后台的令牌代替 API Key
 - 密钥只存 hash，日志与消息记录都不含明文 Key；`data/` 不要提交或公开
 - 建议给 Webhook 域名配 WAF/限流；每个 Key 自带分钟级限流
 - 用 `make web` 可重新构建前端（需 Node 20+）；CI 会校验 `web/dist` 与源码一致
