@@ -46,6 +46,9 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 main { flex: 1; min-width: 0; }
 .topbar { display: flex; justify-content: space-between; align-items: center; padding: 22px 30px 6px; }
 .topbar h1 { margin: 0; font-size: 21px; }
+.topbar-actions { display: flex; align-items: center; gap: 10px; }
+.gh-link { display: inline-flex; align-items: center; padding: 6px; border-radius: 8px; color: var(--muted); transition: color .15s, background .15s; }
+.gh-link:hover { color: var(--text); background: rgba(128, 138, 157, 0.14); }
 .content { padding: 16px 30px 40px; }
 .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
 .card {

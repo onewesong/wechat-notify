@@ -22,3 +22,6 @@ web/tsconfig.tsbuildinfo
 
 # OS
 .DS_Store
+
+# local runtime secrets
+secrets/

@@ -523,7 +523,7 @@ func (c *Client) SendTo(to, contextToken, text string) (int, string) {
 // to a conversation. to/contextToken may be empty to use the default target.
 func (c *Client) SendItem(to, contextToken string, item map[string]any) (int, string) {
 	c.mu.RLock()
-	token, base := c.state.Token, c.state.BaseURL
+	token := c.state.Token
 	if to == "" {
 		to = c.state.UserID
 	}
@@ -537,15 +537,51 @@ func (c *Client) SendItem(to, contextToken string, item map[string]any) (int, st
 	if to == "" || contextToken == "" {
 		return ErrNoContext, "暂无可用会话上下文（需先在微信里给机器人发一条消息）"
 	}
+
+	code, msg, stale := c.sendItemOnce(to, contextToken, item)
+	if stale {
+		c.markStale("sendmessage: " + msg)
+		return ErrStale, "会话超时，已重新发起扫码登录"
+	}
+	if code != ErrUpstream || !strings.Contains(msg, "ret=-2") {
+		return code, msg
+	}
+
+	// prepare failed usually means only the conversation context expired. Keep
+	// the login token, refresh getupdates once, then retry with the new context.
+	c.clearContext(to, contextToken)
+	if err := c.refreshContext(); err != nil {
+		if err == errSessionStale {
+			return ErrStale, "会话超时，已重新发起扫码登录"
+		}
+		return ErrUpstream, "刷新会话上下文失败: " + err.Error()
+	}
+	c.mu.RLock()
+	freshContext := c.state.ContextTokens[to]
+	c.mu.RUnlock()
+	if freshContext == "" || freshContext == contextToken {
+		return code, msg
+	}
+	code, msg, stale = c.sendItemOnce(to, freshContext, item)
+	if stale {
+		c.markStale("sendmessage retry: " + msg)
+		return ErrStale, "会话超时，已重新发起扫码登录"
+	}
+	return code, msg
+}
+
+var errSessionStale = fmt.Errorf("session stale")
+
+func (c *Client) sendItemOnce(to, contextToken string, item map[string]any) (int, string, bool) {
+	c.mu.RLock()
+	base := c.state.BaseURL
+	c.mu.RUnlock()
 	body := map[string]any{
 		"msg": map[string]any{
-			"from_user_id":  "",
-			"to_user_id":    to,
-			"client_id":     fmt.Sprintf("wechat-notify-%d", time.Now().UnixNano()),
-			"message_type":  2,
-			"message_state": 2,
-			"item_list":     []any{item},
-			"context_token": contextToken,
+			"from_user_id": "", "to_user_id": to,
+			"client_id":    fmt.Sprintf("wechat-notify-%d", time.Now().UnixNano()),
+			"message_type": 2, "message_state": 2,
+			"item_list": []any{item}, "context_token": contextToken,
 		},
 		"base_info": map[string]string{"channel_version": channelVersion},
 	}
@@ -554,14 +590,58 @@ func (c *Client) SendItem(to, contextToken string, item map[string]any) (int, st
 	}
 	resp, err := c.apiRequest("POST", base, "ilink/bot/sendmessage", body, 15*time.Second)
 	if err != nil {
-		return ErrUpstream, "上游请求失败: " + err.Error()
+		return ErrUpstream, "上游请求失败: " + err.Error(), false
 	}
-	code, msg, stale := sendResult(resp)
-	if stale {
-		c.markStale("sendmessage: " + msg)
-		return ErrStale, "会话超时，已重新发起扫码登录"
+	return sendResult(resp)
+}
+
+func (c *Client) clearContext(to, old string) {
+	c.mu.Lock()
+	if c.state.ContextTokens[to] == old {
+		delete(c.state.ContextTokens, to)
 	}
-	return code, msg
+	c.mu.Unlock()
+	c.saveState()
+}
+
+// refreshContext performs one getupdates request without changing the login
+// token. It only needs to collect fresh context tokens for a retry.
+func (c *Client) refreshContext() error {
+	c.mu.RLock()
+	base, buf := c.state.BaseURL, c.state.SyncBuf
+	c.mu.RUnlock()
+	if base == "" {
+		base = fixedBaseURL
+	}
+	resp, err := c.apiRequest("POST", base, "ilink/bot/getupdates",
+		map[string]any{"get_updates_buf": buf, "base_info": map[string]string{"channel_version": channelVersion}}, 40*time.Second)
+	if err != nil {
+		return err
+	}
+	if num(resp, "errcode") == -14 || str(resp, "errmsg") == "session timeout" {
+		c.markStale("refresh context: session timeout")
+		return errSessionStale
+	}
+	c.mu.Lock()
+	if nb := str(resp, "get_updates_buf"); nb != "" {
+		c.state.SyncBuf = nb
+	}
+	if msgs, ok := resp["msgs"].([]any); ok {
+		for _, raw := range msgs {
+			msg, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			from, ct := str(msg, "from_user_id"), str(msg, "context_token")
+			if from != "" && ct != "" {
+				c.state.ContextTokens[from] = ct
+			}
+		}
+	}
+	c.lastUpd = time.Now()
+	c.mu.Unlock()
+	c.saveState()
+	return nil
 }
 
 // sendResult inspects both the top-level ret and errcode fields. iLink has
